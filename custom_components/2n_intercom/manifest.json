@@ -2,6 +2,7 @@
   "domain": "2n_intercom",
   "name": "2N Intercom",
   "categories": ["security_safety.doorbells_intercoms"],
+  "after_dependencies": ["ffmpeg", "media_source"],
   "codeowners": ["@mastalir1980", "@savek-cc"],
   "config_flow": true,
   "connectivity": ["network"],
