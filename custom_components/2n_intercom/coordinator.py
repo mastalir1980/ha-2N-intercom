@@ -237,6 +237,14 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
     """Coordinator to manage data updates from 2N Intercom."""
 
     _RING_STATES = {"ringing", "alerting", "ring"}
+    # Some intercoms (e.g. 2N Helios IP Vario) never report a dedicated
+    # "ringing"/"alerting" state for an intercom-started call; they go
+    # initialized -> connecting -> connected. Treat "connecting" as a ring
+    # indicator too. It stays scoped to intercom-started calls via the
+    # direction == "outgoing" / originator guards below, so incoming calls
+    # are unaffected, and the called peer is already known at "connecting"
+    # so the called-ID filter keeps working.
+    _OUTGOING_RING_STATES = _RING_STATES | {"connecting"}
     _TERMINAL_CALL_STATES = {
         "idle", "terminated", "ended", "finished", "closed",
         "hangup", "hungup", "disconnected",
@@ -1163,10 +1171,12 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
             or self._ring_filter_peer in peers
         )
         if event_name == "CallStateChanged":
-            is_ringing = state in self._RING_STATES and direction == "outgoing"
+            is_ringing = (
+                state in self._OUTGOING_RING_STATES and direction == "outgoing"
+            )
         else:
             is_ringing = (
-                state in self._RING_STATES
+                state in self._OUTGOING_RING_STATES
                 and bool(originator)
                 and originator != "incoming"
             )
