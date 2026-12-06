@@ -271,6 +271,9 @@
     }
   },
   "exceptions": {
+    "telephony_not_supported": {
+      "message": "This 2N device has no telephony support. Calls cannot be answered or hung up."
+    },
     "io_control_failed": {
       "message": "Failed to switch output {port} on the intercom. Check that the API account has the I/O control privilege."
     },

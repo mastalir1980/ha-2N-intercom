@@ -2437,6 +2437,47 @@ class AdditionalApiMethodTests(unittest.IsolatedAsyncioTestCase):
         await api.async_get_call_status()
         self.assertEqual(set(api.device_errors), {"/api/system/info"})
 
+    async def test_telephony_support_requires_both_code_one_refusals(self) -> None:
+        for phone_code, call_code in ((1, 1), (1, 8), (10, 1), (8, 10)):
+            with self.subTest(phone_code=phone_code, call_code=call_code):
+                api = self._make_api()
+                self.assertIsNone(api.telephony_supported)
+                for path, code in (
+                    ("/api/phone/status", phone_code), ("/api/call/status", call_code)
+                ):
+                    api._record_device_result(
+                        path,
+                        self.api_module.TwoNDeviceError(
+                            code=code, description="refused", param=None
+                        ),
+                        "status",
+                        log=False,
+                    )
+                    if path == "/api/phone/status":
+                        self.assertIsNone(api.telephony_supported)
+                self.assertIs(
+                    api.telephony_supported,
+                    False if phone_code == call_code == 1 else None,
+                )
+
+                api.response._payload = {"success": True, "result": {}}
+                await api.async_get_call_status()
+                self.assertIs(api.telephony_supported, True)
+
+    async def test_success_counts_distinguish_empty_success_from_refusal(self) -> None:
+        api = self._make_api({"success": True, "result": {}})
+        self.assertEqual(await api.async_get_switch_status(), {})
+        self.assertEqual(api.device_success_counts, {"/api/switch/status": 1})
+        snapshot = api.device_success_counts
+        await api.async_get_switch_status()
+        self.assertEqual(snapshot, {"/api/switch/status": 1})
+        self.assertEqual(api.device_success_counts, {"/api/switch/status": 2})
+        api.response._payload = {
+            "success": False, "error": {"code": 10, "description": "refused"}
+        }
+        await api.async_get_switch_status()
+        self.assertEqual(api.device_success_counts, {"/api/switch/status": 2})
+
     async def test_repeated_refusal_is_logged_as_warning_only_once(self) -> None:
         api = self._make_api({
             "success": False,

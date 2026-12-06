@@ -89,6 +89,9 @@ class TwoN:
     def phone_status(self) -> list[dict[str, Any]]:
         return self._get("/api/phone/status").get("accounts", [])
 
+    def call_status(self) -> dict[str, Any]:
+        return self._get("/api/call/status")
+
     def dir_users(self) -> list[dict[str, Any]]:
         """Read directory UUIDs and names independently of the integration."""
         path = "/api/dir/query"

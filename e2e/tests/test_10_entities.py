@@ -214,16 +214,61 @@ def test_io_output_entities_match_device(ha, registry, entry, twon):
         assert state == expected, f"IO output {port}: HA={state} device={expected}"
 
 
-def test_sip_registration_matches_device(ha, registry, twon):
-    ent = next((e for e in registry if e.get("unique_id", "").endswith("sip_registration")), None)
-    if ent is None or ent.get("disabled_by"):
-        pytest.skip("SIP registration sensor not enabled")
-    accounts = [a for a in twon.phone_status() if a.get("registrationEnabled")]
-    if not accounts:
+@pytest.fixture
+def sip_registration_sensor(ha, registry, entry):
+    """Enable staging SIP diagnostics so E2E always verifies live telemetry."""
+    ent = find_by_suffix(registry, entry["entry_id"], "sip_registration")
+    assert ent is not None, "telephony device has no SIP registration sensor"
+    disabled_by = ent.get("disabled_by")
+    if disabled_by is not None:
+        ha.ws({
+            "type": "config/entity_registry/update",
+            "entity_id": ent["entity_id"],
+            "disabled_by": None,
+        })
+        ha.reload_entry(entry["entry_id"])
+    ha.wait_for(
+        lambda: ha.get(f"/api/states/{ent['entity_id']}").status_code == 200,
+        timeout=90,
+        what="SIP registration sensor to load",
+    )
+    return ent
+
+
+def test_sip_registration_matches_device(ha, sip_registration_sensor, twon):
+    ent = sip_registration_sensor
+    all_accounts = twon.phone_status()
+    accounts = [a for a in all_accounts if a.get("registrationEnabled")]
+    if not all_accounts:
+        expected = "unknown"
+    elif not accounts:
         expected = "disabled"
     else:
         expected = "registered" if any(a.get("registered") for a in accounts) else "unregistered"
     assert ha.state(ent["entity_id"])["state"] == expected
+
+
+def test_call_state_matches_device(ha, registry, entry, twon):
+    """The telephony device keeps its call sensor and mirrors call/status."""
+    ent = find_by_suffix(registry, entry["entry_id"], "call_state")
+    assert ent is not None, "telephony device has no call state sensor"
+    assert not ent.get("disabled_by"), "call state sensor is disabled"
+
+    def matches_device():
+        status = twon.call_status()
+        states = [status.get("state")]
+        for session in status.get("sessions") or []:
+            states.append(session.get("state"))
+            for call in session.get("calls") or []:
+                states.append(call.get("state") or call.get("status") or call.get("callState"))
+        expected = next((state for state in states if state), "idle")
+        return ha.state(ent["entity_id"])["state"] == expected
+
+    ha.wait_for(
+        matches_device,
+        timeout=int((entry.get("options") or {}).get("scan_interval", 60)) + 15,
+        what="call state sensor to match /api/call/status",
+    )
 
 
 def test_io_input_entities_match_device(ha, registry, entry, twon):

@@ -90,11 +90,13 @@ class FakeCoordinator:
         phone_status: dict[str, object] | None = None,
         call_state: str | None = None,
         active_session_id: str | None = None,
+        telephony_supported: bool | None = None,
     ) -> None:
         self.phone_status = phone_status or {}
         self.call_state = call_state
         self.active_session_id = active_session_id
         self.last_update_success = True
+        self.telephony_supported = telephony_supported
 
     def get_device_info(self, entry_id, name):
         return {"entry_id": entry_id, "name": name}
@@ -126,6 +128,20 @@ class DiagnosticSensorTests(unittest.IsolatedAsyncioTestCase):
             [entity._attr_unique_id for entity in added],
             ["entry-1_sip_registration", "entry-1_call_state"],
         )
+
+    async def test_setup_entry_omits_only_unsupported_telephony_sensors(self) -> None:
+        for supported in (False, None, True):
+            with self.subTest(telephony_supported=supported):
+                coordinator = FakeCoordinator(telephony_supported=supported)
+                entry = FakeConfigEntry("entry-1", {"name": "Front Door"})
+                entry.runtime_data = types.SimpleNamespace(coordinator=coordinator)
+                added = []
+                await self.sensor_module.async_setup_entry(
+                    types.SimpleNamespace(),
+                    entry,
+                    lambda entities, update_before_add=False: added.extend(entities),
+                )
+                self.assertEqual(len(added), 0 if supported is False else 2)
 
     def test_sip_registration_entity_has_translation_key(self) -> None:
         sensor_module = self.sensor_module

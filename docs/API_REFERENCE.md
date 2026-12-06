@@ -336,7 +336,8 @@ při dalších pollech jen jako DEBUG. Koordinátor z toho po každém pollu vyv
 
 | Situace | Chování |
 |---|---|
-| Odmítnuté `/api/phone/status` i `/api/call/status` (jakýkoli kód, typicky 7) | Refresh selže (`UpdateFailed`, entity nedostupné), zpráva obsahuje 2N chybu. `/api/system/info` se nepočítá: odpovídá i na zařízení, které odmítá vše ostatní |
+| Both `/api/phone/status` and `/api/call/status` return code 1 (`function is not supported`) | Devices without telephony (for example 2N Access Unit) still load relays and I/O, provided at least one switch or I/O caps/status request succeeds in this refresh. SIP registration and call state sensors are not created; stale registry entries are removed. Phone/call status polling stops until reload, and `answer_call` / `hangup_call` raise a translated no-telephony error |
+| Both phone/call status paths are refused, with at least one code other than 1 (typically 7) | Refresh fails (`UpdateFailed`, entities unavailable), naming the 2N errors. If both paths return code 1 but no switch or I/O request succeeds, refresh also fails. Cached results and `/api/system/info` do not prove a working authenticated connection |
 | Kód 8, 9 nebo 10 na volitelné funkci (`/api/switch/`, `/api/io/`, `/api/camera/`, `/api/dir/`) | Jedna Repair issue na funkci (`api_privilege_missing_<entry_id>_<funkce>`) s názvem chybějící skupiny oprávnění; zmizí po úspěšném volání nebo při unloadu |
 | Kód 1 na volitelné funkci | Funkce se tiše vypne (switch a io se přestanou pollovat), jeden řádek INFO, žádná Repair issue |
 | HTTP 401 | Beze změny: jen 401 počítá do reauth (tři neúspěšné polly) |
