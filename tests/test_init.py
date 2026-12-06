@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+import json
 import os
 from pathlib import Path
 import sys
@@ -921,7 +922,9 @@ class IntegrationSetupTests(unittest.IsolatedAsyncioTestCase):
         await init_module.async_setup(hass, {})
         await init_module.async_setup_entry(hass, entry_1)
         entry_2.runtime_data = init_module.TwoNIntercomRuntimeData(
-            coordinator=types.SimpleNamespace(active_session_id="session-999"),
+            coordinator=types.SimpleNamespace(
+                active_session_id="session-999", telephony_supported=None
+            ),
             api=FakeAPI(),
         )
 
@@ -1053,7 +1056,9 @@ class IntegrationSetupTests(unittest.IsolatedAsyncioTestCase):
         await init_module.async_setup(hass, {})
         await init_module.async_setup_entry(hass, entry_1)
         entry_2.runtime_data = init_module.TwoNIntercomRuntimeData(
-            coordinator=types.SimpleNamespace(active_session_id="session-999"),
+            coordinator=types.SimpleNamespace(
+                active_session_id="session-999", telephony_supported=None
+            ),
             api=FakeAPI(),
         )
 
@@ -1465,6 +1470,119 @@ class IntegrationSetupTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("image", platforms)
                 self.assertEqual(len(entities), 3)
                 hass.entity_registry.async_remove.assert_not_called()
+
+    async def test_setup_removes_only_stale_telephony_sensors_when_unsupported(self):
+        for supported in (False, None, True):
+            with self.subTest(telephony_supported=supported):
+                class CapabilityAPI(FakeAPI):
+                    telephony_supported = supported
+
+                    def __init__(self, *args, **kwargs):
+                        super().__init__(*args, **kwargs)
+                        self._success_counts = {}
+
+                    @property
+                    def device_success_counts(self):
+                        return dict(self._success_counts)
+
+                    async def async_get_switch_status(self):
+                        self._success_counts["/api/switch/status"] = (
+                            self._success_counts.get("/api/switch/status", 0) + 1
+                        )
+                        return {"switches": [{"switch": 1, "active": False}]}
+
+                entry = FakeConfigEntry(
+                    "entry-1",
+                    {"host": "example.invalid", "port": 443,
+                     "username": "test-user", "password": "test-password"},
+                )
+                hass = FakeHass([entry])
+                entities = {
+                    ("sensor", "2n_intercom", "entry-1_sip_registration"): "sensor.sip",
+                    ("sensor", "2n_intercom", "entry-1_call_state"): "sensor.call",
+                    ("sensor", "2n_intercom", "entry-2_call_state"): "sensor.other_call",
+                    ("sensor", "other_integration", "entry-1_call_state"): "sensor.other",
+                    ("switch", "2n_intercom", "entry-1_switch_1"): "switch.relay",
+                    ("binary_sensor", "2n_intercom", "entry-1_input1"): "binary_sensor.input",
+                }
+                original = dict(entities)
+                registry = hass.entity_registry
+                registry.async_get_entity_id.side_effect = (
+                    lambda domain, platform, uid: entities.get((domain, platform, uid))
+                )
+                registry.async_remove.side_effect = lambda eid: entities.pop(
+                    next(key for key, value in entities.items() if value == eid)
+                )
+                with patch.object(self.init_module, "TwoNIntercomAPI", CapabilityAPI):
+                    for _setup in range(2):
+                        self.assertTrue(await self.init_module.async_setup_entry(hass, entry))
+                        self.assertIn("switch", hass.config_entries.forwarded[-1][1])
+                        await self.init_module.async_unload_entry(hass, entry)
+                if supported is False:
+                    del original[("sensor", "2n_intercom", "entry-1_sip_registration")]
+                    del original[("sensor", "2n_intercom", "entry-1_call_state")]
+                    self.assertEqual(registry.async_remove.call_count, 2)
+                else:
+                    registry.async_remove.assert_not_called()
+                self.assertEqual(entities, original)
+
+    async def test_call_services_reject_only_the_entry_without_telephony(self):
+        unsupported = FakeConfigEntry("entry-1", {})
+        supported = FakeConfigEntry("entry-2", {})
+        for entry, telephony in ((unsupported, False), (supported, True)):
+            api = FakeAPI()
+            api.async_get_call_status = AsyncMock(return_value={"sessions": []})
+            api.async_answer_call = AsyncMock(return_value=True)
+            api.async_hangup_call = AsyncMock(return_value=True)
+            entry.runtime_data = self.init_module.TwoNIntercomRuntimeData(
+                coordinator=types.SimpleNamespace(
+                    telephony_supported=telephony, active_session_id=None
+                ),
+                api=api,
+            )
+        hass = FakeHass([unsupported, supported])
+        await self.init_module.async_setup(hass, {})
+        error_type = sys.modules["homeassistant.exceptions"].HomeAssistantError
+        for service in ("answer_call", "hangup_call"):
+            handler = hass.services.handlers[(self.const_module.DOMAIN, service)]
+            for session_data in ({}, {"session_id": "explicit-session"}):
+                with self.subTest(service=service, session_data=session_data):
+                    with self.assertRaises(error_type) as ctx:
+                        await handler(types.SimpleNamespace(data={
+                            "config_entry_id": unsupported.entry_id, **session_data
+                        }))
+                    self.assertEqual(
+                        ctx.exception.translation_domain, self.const_module.DOMAIN
+                    )
+                    self.assertEqual(
+                        ctx.exception.translation_key, "telephony_not_supported"
+                    )
+            await handler(types.SimpleNamespace(data={
+                "config_entry_id": supported.entry_id,
+                "session_id": "explicit-session",
+            }))
+        unsupported.runtime_data.api.async_get_call_status.assert_not_awaited()
+        unsupported.runtime_data.api.async_answer_call.assert_not_awaited()
+        unsupported.runtime_data.api.async_hangup_call.assert_not_awaited()
+        supported.runtime_data.api.async_answer_call.assert_awaited_once_with(
+            "explicit-session"
+        )
+        supported.runtime_data.api.async_hangup_call.assert_awaited_once_with(
+            "explicit-session", reason=None
+        )
+
+    def test_no_telephony_service_error_is_translated_in_all_languages(self):
+        for filename in (
+            "strings.json", "translations/en.json",
+            "translations/de.json", "translations/cs.json",
+        ):
+            with self.subTest(filename=filename):
+                with (API_PATH.parent / filename).open() as source:
+                    messages = json.load(source)
+                message = messages["exceptions"]["telephony_not_supported"]["message"]
+                self.assertTrue(message)
+                self.assertIn("2N", message)
+                self.assertNotIn("{", message)
 
     async def test_get_platforms_always_includes_switch(self) -> None:
         """Switch platform is always included for auto-detection."""

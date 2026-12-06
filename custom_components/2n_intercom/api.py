@@ -519,6 +519,7 @@ class TwoNIntercomAPI:
         # Last 2N refusal per request path; a successful answer removes the
         # path. Lets the coordinator tell "refused" from "empty".
         self._device_errors: dict[str, TwoNDeviceError] = {}
+        self._device_success_counts: dict[str, int] = {}
         # None = unknown (not asked yet, or the request failed); only a
         # definitive device answer to camera/caps sets True or False.
         self._camera_present: bool | None = None
@@ -564,6 +565,27 @@ class TwoNIntercomAPI:
         """Return the last 2N refusal per path (paths that answered are absent)."""
         return dict(self._device_errors)
 
+    @property
+    def device_success_counts(self) -> dict[str, int]:
+        """Count successful device answers, including empty result objects."""
+        return dict(self._device_success_counts)
+
+    @property
+    def telephony_supported(self) -> bool | None:
+        """Return False only when both phone and call status are unsupported."""
+        if all(
+            path in self._device_errors
+            and self._device_errors[path].code == TWON_ERROR_CODE_NOT_SUPPORTED
+            for path in ESSENTIAL_API_PATHS
+        ):
+            return False
+        if any(
+            path in self._device_success_counts and path not in self._device_errors
+            for path in ESSENTIAL_API_PATHS
+        ):
+            return True
+        return None
+
     def _record_device_result(
         self,
         path: str,
@@ -581,6 +603,9 @@ class TwoNIntercomAPI:
         previous = self._device_errors.get(path)
         if error is None:
             self._device_errors.pop(path, None)
+            self._device_success_counts[path] = (
+                self._device_success_counts.get(path, 0) + 1
+            )
             return
         self._device_errors[path] = error
         if not log:

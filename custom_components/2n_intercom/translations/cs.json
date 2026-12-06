@@ -267,6 +267,9 @@
     }
   },
   "exceptions": {
+    "telephony_not_supported": {
+      "message": "Toto zařízení 2N nepodporuje telefonii. Hovory nelze přijímat ani ukončovat."
+    },
     "io_control_failed": {
       "message": "Nepodařilo se přepnout výstup {port} interkomu. Zkontrolujte, zda má API účet oprávnění k ovládání I/O."
     },
