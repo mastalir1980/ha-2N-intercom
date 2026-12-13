@@ -155,6 +155,11 @@ a na VM zkontroluj `ha2n-run-task --next` se zapnutým `autostart` na úkolu se 
 
 ## Automatický start (časovač)
 
+> Režim Backlogu. Úkoly z Jiry spouští automaticky Hermes (viz *Pro Hermese → Automatický start z Jiry*);
+> časovač zmizí s režimem Backlogu (HA2N-35). Oba používají stejný soubor `autostart`, takže dokud časovač
+> existuje a v `backlog/` jsou úkoly ve stavu To Do, vypni ho před zapnutím autostartu:
+> `sudo systemctl disable --now ha2n-coder-next.timer` (další `install-vm.sh` ho zase zapne).
+
 Na VM běží systemd časovač `ha2n-coder-next.timer` (5 min po startu, pak každých 10 min). Spouští
 `ha2n-run-task --next`: vezme připravený úkol (viz výše) a spustí ho stejně jako ruční běh. Zapnutý je
 ale jen po vytvoření souboru `/etc/ha2n-coder/autostart`; bez něj nedělá nic (ani nic nezapisuje).
@@ -255,7 +260,7 @@ Snapshot (nejvýš 256 KB):
   jejichž `close.json` má `merged: false` (run id, klíč, stav, PR, oddělené tabulátorem).
 - Pravidla auto-merge se nemění; štítky `release` a `manual-path` se čtou ze snapshotu. Protože chybí zavírací
   commit, merguje se přímo commit, na kterém checky doběhly. Po mergi kodér `--next` nespouští: další úkol
-  vybírá volající z Jiry.
+  vybírá volající z Jiry (*Pro Hermese → Automatický start z Jiry*, `ha2n-task-status --can-start`).
 - `sudoers` z `install-vm.sh` neomezuje argumenty, takže volání výše smí uživatel `hermes` bez další změny.
 
 ## Regresní testy orchestrátoru
@@ -329,7 +334,8 @@ Před změnou `PATH` se účet ověří přes `/usr/bin/id -un` a produkčnímu 
 > Stav sleduj stejně jako u Backlogu (`ha2n-task-status <run-id>` každých 5 minut). V konečném stavu:
 > - `merged`: přečti `ha2n-task-status --close-json <run-id>`. Issue přepni do stavu z pole `status`, v popisu
 >   zaškrtni (`- [x]`) jen kritéria se `status` `proven` a přidej komentář: `summary`, odkaz `pr` a u kritérií
->   `manual`/`unproven`, co zbývá ověřit. Další úkol sám nevybírej, čekej na Jana.
+>   `manual`/`unproven`, co zbývá ověřit. Další úkol vybírej jen podle *Automatický start z Jiry* níže
+>   (při `--can-start` `no` nebo bez autostartu čekej na Jana).
 > - `green`: přečti `close.json` stejně, přidej komentář se `summary` a odkazem `pr` a napiš Janovi, že PR čeká
 >   na jeho merge. Issue nech v `In Progress`. Až Jan potvrdí, že PR mergnul, udělej totéž co u `merged`.
 >   Co ještě čeká, vypíše `ha2n-task-status --pending-close`.
@@ -337,3 +343,29 @@ Před změnou `PATH` se účet ověří přes `/usr/bin/id -un` a produkčnímu 
 >   v `In Progress` a pošli to Janovi. Zpět do `To Do` ji vrací jen Jan; tím povolí další pokus.
 >
 > Do Jiry nikdy nepiš tokeny, názvy strojů, adresy v síti ani cesty z VM. Jiné issue než tu, kterou běh řeší, neměň.
+
+### Automatický start z Jiry (HA2N-33)
+
+> Každých 10 minut spusť `sudo -n -u ha2n-coder /usr/local/bin/ha2n-task-status --can-start`. Příkaz čte jen stav
+> na VM (soubor `/etc/ha2n-coder/autostart`, zámek `run.lock`, denní limit `max-runs-per-day`) a vypíše `yes`
+> (kód 0), nebo `no <důvod>` (kód 1). Při `no` nic nespouštěj, nic nehlas a do Jiry nic nepiš; zkus to znovu
+> za 10 minut. Při `yes`:
+> 1. Vyhledej přes Atlassian MCP kandidáty:
+>    `project = HA2N AND status = "To Do" AND labels = exec-koder AND (labels not in (on-hold, manual-path) OR labels is EMPTY)`.
+>    Testovací projekt `HA2NTEST` se automaticky nespouští, jen když o to Jan výslovně požádá (pak v dotazu `project = HA2NTEST`).
+> 2. Seřaď je: nejdřív issues, jejichž Fix version je nejstarší nevydaná verze (podle čísla verze, např. `v1.6.1`
+>    před `v1.7.0`), pak issues z dalších nevydaných verzí (zase podle čísla), nakonec issues bez Fix version. Uvnitř
+>    skupiny podle priority (Highest, High, Medium, Low, Lowest), pak podle čísla klíče (HA2N-9 před HA2N-10).
+> 3. Přeskoč issue s odkazem Blocks („is blocked by“), jehož blokující issue není `Done`.
+> 4. První kandidát: slož snapshot a spusť ho stejně jako ruční start (*Úkol z Jiry* výše):
+>    `sudo -n -u ha2n-coder /usr/local/bin/ha2n-run-task --task-stdin HA2N-N < task.json`.
+>    Kód 2 (např. úkol se od posledního pokusu nezměnil, denní limit): běh nevznikl, issue neměň a zkus dalšího
+>    kandidáta, za jednu kontrolu nejvýš 3. Důvody odmítnutí Janovi neposílej; při další kontrole se úkol odmítne znovu.
+> 5. `started <run-id>`: postupuj stejně jako ruční start (issue do `In Progress`, komentář s run id) a pošli Janovi
+>    run id s poznámkou, že jde o automatický start. Konečný stav hlásíš a do Jiry zapisuješ stejně jako u ručního
+>    startu. Za jednu kontrolu spusť nejvýš jeden běh.
+>
+> Denní limit a pojistku proti opakování nezměněného úkolu hlídá kodér, nic z toho neobcházej. Když `--can-start`
+> říká `no`, nespouštěj nic ani na vlastní pěst. Jan autostart vypne `sudo rm /etc/ha2n-coder/autostart`;
+> běžící běh se dokončí, další už nezačne. Na příkaz „vezmi HA2N-N“ dál spouštíš ručně i bez autostartu.
+

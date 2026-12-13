@@ -774,6 +774,103 @@ class RunTaskCloneTests(unittest.TestCase):
         self.assertFalse((self.root / "merged").exists())
         self.assertIs(self._close_json()["merged"], False)
 
+    # ---- --can-start: Hermes' automatic start from Jira (HA2N-33) ------------------------------
+    def _can_start_env(self, max_runs: str | None = "3", autostart: bool = True) -> None:
+        cfg = self.root / "etc/ha2n-coder"
+        if autostart:
+            (cfg / "autostart").touch()
+        if max_runs is not None:
+            (cfg / "max-runs-per-day").write_text(max_runs + "\n", encoding="utf-8")
+        # git, gh and backlog all log to calls.log and fail: --can-start must call none of them
+        (self.bin / "git").unlink()
+        (self.bin / "git").symlink_to(self.bin / "stub")
+
+    def _marked_run(self, number: int, task: str = "HA2N-9", age_hours: float = 0) -> Path:
+        run = self.base / "runs" / f"20260101-{number:06d}-{task}"
+        run.mkdir()
+        marker = run / "next.marker"
+        marker.touch()
+        if age_hours:
+            old = time.time() - age_hours * 3600
+            os.utime(marker, (old, old))
+        return run
+
+    def _assert_can_start(self, expected: str, returncode: int) -> None:
+        result = self._status_tool("--can-start")
+        self.assertEqual((result.returncode, result.stdout.strip()), (returncode, expected), result.stderr)
+        calls = (self.root / "calls.log").read_text(encoding="utf-8") if (self.root / "calls.log").exists() else ""
+        self.assertEqual(calls, "")   # no backlog, git, gh (or any other stubbed) command
+
+    def test_can_start_yes_when_autostart_idle_and_under_the_limit(self) -> None:
+        self._can_start_env()
+        self._marked_run(1)
+        self._marked_run(2)
+        self._marked_run(3, age_hours=25)   # older than 24 h: not counted
+        manual = self.base / "runs/20260101-000004-TASK-98"   # manual Backlog run, no marker: not counted
+        manual.mkdir()
+        self._assert_can_start("yes", 0)
+        (self.root / "etc/ha2n-coder/max-runs-per-day").unlink()   # default limit is 3
+        self._assert_can_start("yes", 0)
+
+    def test_can_start_no_without_autostart_file(self) -> None:
+        self._can_start_env(autostart=False)
+        self._assert_can_start("no autostart is off", 1)
+        self.assertFalse((self.base / "run.lock").exists())
+
+    def test_can_start_no_while_a_run_holds_the_lock(self) -> None:
+        self._can_start_env()
+        with (self.base / "run.lock").open("a") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            self._assert_can_start("no a task is running", 1)
+        self._assert_can_start("yes", 0)
+        # the probe released its lock at once: a run can take it right after
+        with (self.base / "run.lock").open("a") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_can_start_no_when_the_daily_limit_is_reached(self) -> None:
+        self._can_start_env(max_runs="2")
+        self._marked_run(1)
+        self._marked_run(2, task="TASK-5")   # Backlog --next runs count too, as in run-task.sh
+        self._assert_can_start("no daily limit reached: 2 autostarted runs in the last 24 h (max 2)", 1)
+        (self.root / "etc/ha2n-coder/max-runs-per-day").write_text("0\n", encoding="utf-8")
+        shutil.rmtree(self.base / "runs")
+        (self.base / "runs").mkdir()
+        self._assert_can_start("no daily limit reached: 0 autostarted runs in the last 24 h (max 0)", 1)
+
+    def test_can_start_no_with_an_invalid_daily_limit(self) -> None:
+        self._can_start_env()
+        for value in ("three", "-1", "", "3.5"):
+            with self.subTest(value=value):
+                (self.root / "etc/ha2n-coder/max-runs-per-day").write_text(value + "\n", encoding="utf-8")
+                self._assert_can_start("no invalid /etc/ha2n-coder/max-runs-per-day", 1)
+
+    def test_can_start_rejects_extra_arguments(self) -> None:
+        self._can_start_env()
+        result = self._status_tool("--can-start", "HA2N-9")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("usage: ha2n-task-status --can-start", result.stderr)
+
+    def test_can_start_block_calls_no_backlog_git_or_gh(self) -> None:
+        script = (CODER_DIR / "task-status.sh").read_text(encoding="utf-8")
+        block = script.split('if [ "${1:-}" = "--can-start" ]; then', 1)[1].split("\nfi\n", 1)[0]
+        code = "\n".join(line.split("#", 1)[0] for line in block.splitlines())
+        for command in ("backlog", "git", "gh", "sudo", "curl"):
+            self.assertIsNone(re.search(rf"(^|[\s;|&(]){command}(\s|$)", code), command)
+
+    def test_readme_describes_the_automatic_start_from_jira(self) -> None:
+        readme = (CODER_DIR / "README.md").read_text(encoding="utf-8")
+        section = readme.split("### Automatický start z Jiry (HA2N-33)", 1)[1].split("\n## ", 1)[0]
+        for text in (
+            "sudo -n -u ha2n-coder /usr/local/bin/ha2n-task-status --can-start",
+            "Každých 10 minut",
+            'project = HA2N AND status = "To Do" AND labels = exec-koder '
+            "AND (labels not in (on-hold, manual-path) OR labels is EMPTY)",
+            "nejstarší nevydaná verze", "bez Fix version", "priorit", "klíče",
+            "is blocked by", "Kód 2", "nejvýš 3", "stejně jako ruční",
+            "run id", "`no`",
+        ):
+            self.assertIn(text, section)
+
     def test_install_and_readme_cover_the_snapshot_call(self) -> None:
         install = (CODER_DIR / "install-vm.sh").read_text(encoding="utf-8")
         # no argument list after the command: sudo allows every mode, --task-stdin included
