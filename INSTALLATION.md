@@ -92,6 +92,7 @@ If you run the HA HomeKit Bridge, include only the camera in **Accessory** mode.
 - **Gate relay** — call `cover.open_cover` / `cover.close_cover`
 - **Last-ring image** — use the image entity on a dashboard or in notifications to show who rang, rather than the current camera view
 - **Event bus** — trigger automations on `2n_intercom_event` for rings and access-control events (see [Event bus](#event-bus-2n_intercom_event))
+- **Blueprint** — use the ready-made [doorbell notification blueprint](blueprints/doorbell_notification_answer_hangup.yaml) to send notifications with answer and hang-up buttons
 
 Upgrading to v1.5.0 removes the old doorbell binary sensor and its registry entry
 automatically, without a deprecation period. Update existing automations,
