@@ -331,4 +331,4 @@ Downstream HA automations (mobile actionable notifications, KNX door opening, et
 
 ## Support
 
-Open an issue on the GitHub repository.
+Open an issue on the [GitHub repository](https://github.com/mastalir1980/ha-2N-intercom/issues).
