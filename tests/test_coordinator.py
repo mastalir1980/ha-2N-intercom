@@ -7,6 +7,7 @@ import sys
 import types
 import unittest
 from dataclasses import dataclass
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -2775,6 +2776,248 @@ class AsyncUpdateDataErrorTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(c._ring_detected)
         self.assertEqual(c._last_call_state_value, "idle")
         self.assertEqual(c.ring_count, 0)
+
+
+class TelephonyCompatibilityTests(unittest.IsolatedAsyncioTestCase):
+    """Exercise real API error parsing on models without phone/call features."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.coordinator_module = load_coordinator_module()
+        cls.api_module = sys.modules["custom_components.2n_intercom.api"]
+
+    def _make(self, overrides=None):
+        payloads = {
+            "/api/system/info": {"success": True, "result": {"model": "2N"}},
+            "/api/phone/status": {
+                "success": False,
+                "error": {"code": 1, "description": "function is not supported"},
+            },
+            "/api/call/status": {
+                "success": False,
+                "error": {"code": 1, "description": "function is not supported"},
+            },
+            "/api/switch/caps": {
+                "success": True,
+                "result": {"switches": [{"switch": 1, "enabled": True}]},
+            },
+            "/api/switch/status": {
+                "success": True,
+                "result": {"switches": [{"switch": 1, "active": True}]},
+            },
+            "/api/io/caps": {
+                "success": True,
+                "result": {"ports": [{"port": "input1", "type": "input"}]},
+            },
+            "/api/io/status": {
+                "success": True,
+                "result": {"ports": [{"port": "input1", "state": 1}]},
+            },
+        }
+        payloads.update(overrides or {})
+        api = self.api_module.TwoNIntercomAPI(
+            "example.invalid", "test-user", "test-password"
+        )
+        requests = []
+
+        @asynccontextmanager
+        async def request(method, path, **kwargs):
+            requests.append(path)
+            payload = payloads[path]
+            if isinstance(payload, Exception):
+                raise payload
+            yield types.SimpleNamespace(
+                status=200,
+                raise_for_status=lambda: None,
+                json=AsyncMock(return_value=payload),
+            )
+
+        api._async_request = request
+        coordinator = self.coordinator_module.TwoNIntercomCoordinator(
+            types.SimpleNamespace(), api
+        )
+        return coordinator, api, payloads, requests
+
+    async def test_no_telephony_refresh_reports_relays_and_io_and_stops_polling(self):
+        coordinator, api, payloads, requests = self._make()
+        self.assertIsNone(coordinator.telephony_supported)
+        await coordinator.async_config_entry_first_refresh()
+        for _poll in range(2):
+            coordinator.data = await coordinator._async_update_data()
+        data = coordinator.data
+        self.assertTrue(data.available)
+        self.assertIs(coordinator.telephony_supported, False)
+        for attribute, path in (
+            ("switch_caps", "/api/switch/caps"),
+            ("switch_status", "/api/switch/status"),
+            ("io_caps", "/api/io/caps"),
+            ("io_status", "/api/io/status"),
+        ):
+            self.assertEqual(getattr(data, attribute), payloads[path]["result"])
+            self.assertEqual(getattr(coordinator, attribute), payloads[path]["result"])
+        self.assertEqual(data.phone_status, {})
+        self.assertEqual(data.call_status, {})
+        self.assertEqual(requests.count("/api/phone/status"), 1)
+        self.assertEqual(requests.count("/api/call/status"), 1)
+        self.assertEqual(requests.count("/api/switch/status"), 3)
+        self.assertEqual(requests.count("/api/io/status"), 3)
+
+        # Capability knowledge is in memory only: a fresh client probes again.
+        reloaded, _api, _payloads, reload_requests = self._make()
+        self.assertIsNone(reloaded.telephony_supported)
+        await reloaded._async_update_data()
+        self.assertEqual(reload_requests.count("/api/phone/status"), 1)
+        self.assertEqual(reload_requests.count("/api/call/status"), 1)
+
+    async def test_optional_system_caps_refusal_does_not_block_setup(self):
+        coordinator, api, _payloads, requests = self._make({
+            "/api/system/caps": {
+                "success": False,
+                "error": {"code": 7, "description": "invalid connection type"},
+            },
+        })
+        api.async_get_camera_transport_info = AsyncMock(
+            return_value=api.camera_transport_info
+        )
+        await coordinator.async_initialize_static_caches()
+        await coordinator.async_config_entry_first_refresh()
+        self.assertEqual(coordinator.system_caps, {})
+        self.assertTrue(coordinator.data.available)
+        self.assertIs(coordinator.telephony_supported, False)
+        self.assertEqual(requests.count("/api/system/caps"), 1)
+
+    async def test_telephony_device_keeps_phone_and_call_status_polling(self):
+        coordinator, _api, payloads, requests = self._make({
+            "/api/phone/status": {
+                "success": True,
+                "result": {"accounts": [{"registrationEnabled": True, "registered": True}]},
+            },
+            "/api/call/status": {
+                "success": True, "result": {"state": "idle", "sessions": []},
+            },
+        })
+        for _poll in range(2):
+            coordinator.data = await coordinator._async_update_data()
+        self.assertIs(coordinator.telephony_supported, True)
+        self.assertEqual(
+            coordinator.phone_status, payloads["/api/phone/status"]["result"]
+        )
+        self.assertEqual(
+            coordinator.data.call_status, payloads["/api/call/status"]["result"]
+        )
+        self.assertEqual(requests.count("/api/phone/status"), 2)
+        self.assertEqual(requests.count("/api/call/status"), 2)
+
+    async def test_no_telephony_requires_a_successful_switch_or_io_call(self):
+        paths = (
+            "/api/switch/caps", "/api/switch/status",
+            "/api/io/caps", "/api/io/status",
+        )
+        for failure in (
+            {"success": False, "error": {"code": 10, "description": "refused"}},
+            self.api_module.TwoNConnectionError("offline"),
+            {"success": False},
+        ):
+            with self.subTest(failure=failure):
+                coordinator, _api, _payloads, _requests = self._make(
+                    {path: failure for path in paths}
+                )
+                with self.assertRaisesRegex(
+                    self.coordinator_module.UpdateFailed,
+                    "Device refused every essential API call",
+                ):
+                    await coordinator._async_update_data()
+
+    async def test_any_switch_or_io_success_is_sufficient_even_with_empty_result(self):
+        paths = (
+            "/api/switch/caps", "/api/switch/status",
+            "/api/io/caps", "/api/io/status",
+        )
+        for successful_path in paths:
+            with self.subTest(successful_path=successful_path):
+                overrides = {
+                    path: {
+                        "success": False,
+                        "error": {"code": 10, "description": "refused"},
+                    }
+                    for path in paths
+                }
+                overrides[successful_path] = {"success": True, "result": {}}
+                coordinator, _api, _payloads, _requests = self._make(overrides)
+                self.assertTrue((await coordinator._async_update_data()).available)
+
+    async def test_cached_success_does_not_prove_connection_on_later_poll(self):
+        coordinator, api, payloads, requests = self._make()
+        coordinator.data = await coordinator._async_update_data()
+        for path in (
+            "/api/switch/caps", "/api/switch/status",
+            "/api/io/caps", "/api/io/status",
+        ):
+            payloads[path] = self.api_module.TwoNConnectionError("offline")
+        with self.assertRaisesRegex(
+            self.coordinator_module.UpdateFailed,
+            "Device refused every essential API call",
+        ):
+            await coordinator._async_update_data()
+        self.assertTrue(coordinator.switch_caps)
+        self.assertTrue(coordinator.io_caps)
+        self.assertEqual(requests.count("/api/phone/status"), 1)
+        self.assertEqual(requests.count("/api/call/status"), 1)
+        payloads["/api/io/status"] = {"success": True, "result": {"ports": []}}
+        self.assertTrue((await coordinator._async_update_data()).available)
+
+    async def test_other_essential_refusals_still_fail_even_when_relays_work(self):
+        for phone_code, call_code in ((8, 10), (10, 8), (1, 8), (10, 1)):
+            with self.subTest(phone_code=phone_code, call_code=call_code):
+                coordinator, _api, _payloads, _requests = self._make({
+                    path: {
+                        "success": False,
+                        "error": {"code": code, "description": "refused"},
+                    }
+                    for path, code in (
+                        ("/api/phone/status", phone_code),
+                        ("/api/call/status", call_code),
+                    )
+                })
+                with self.assertRaises(self.coordinator_module.UpdateFailed) as ctx:
+                    await coordinator._async_update_data()
+                message = str(ctx.exception)
+                self.assertIn("Device refused every essential API call", message)
+                for path, code in (
+                    ("/api/phone/status", phone_code),
+                    ("/api/call/status", call_code),
+                ):
+                    self.assertIn(f"{path}: code={code}", message)
+
+    async def test_no_telephony_auth_failures_still_trigger_reauth(self):
+        for initial_failure in (False, True):
+            with self.subTest(initial_failure=initial_failure):
+                coordinator, api, payloads, requests = self._make()
+                api.async_reset_session = AsyncMock()
+                if not initial_failure:
+                    coordinator.data = await coordinator._async_update_data()
+                for path in (
+                    "/api/switch/caps", "/api/switch/status",
+                    "/api/io/caps", "/api/io/status",
+                ):
+                    payloads[path] = self.api_module.TwoNAuthenticationError(
+                        "invalid credentials"
+                    )
+                for attempt in range(self.coordinator_module.NUM_AUTH_ERRORS):
+                    error_type = (
+                        self.coordinator_module.UpdateFailed
+                        if attempt < self.coordinator_module.NUM_AUTH_ERRORS - 1
+                        else self.coordinator_module.ConfigEntryAuthFailed
+                    )
+                    with self.assertRaises(error_type):
+                        await coordinator._async_update_data()
+                    self.assertEqual(coordinator._auth_error_count, attempt + 1)
+                self.assertEqual(
+                    api.async_reset_session.await_count,
+                    self.coordinator_module.NUM_AUTH_ERRORS,
+                )
+                self.assertEqual(requests.count("/api/phone/status"), 1)
+                self.assertEqual(requests.count("/api/call/status"), 1)
 
 
 class DeviceRefusalTests(unittest.IsolatedAsyncioTestCase):

@@ -723,6 +723,11 @@ showing empty entities:
   the account may not use the Phone/Calls service.
 - A feature the model does not have (2N error code 1, for example no inputs or no
   camera) is switched off quietly: one informational log line, no Repair issue.
+- Devices without telephony (for example 2N Access Unit) return code 1 for both
+  phone and call status. Relays and I/O still load when at least one of their API
+  requests succeeds in each refresh. SIP registration and call state sensors
+  are omitted, and phone/call status is not polled again until reload.
+  `answer_call` and `hangup_call` report that the device has no telephony support.
 
 ### Sharing diagnostics
 

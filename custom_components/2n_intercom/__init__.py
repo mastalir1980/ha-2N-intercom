@@ -318,6 +318,11 @@ def _register_call_services(hass: HomeAssistant) -> None:
         service_data = dict(getattr(call, "data", {}) or {})
         entry = _resolve_service_entry(hass, service_data)
         runtime: TwoNIntercomRuntimeData = entry.runtime_data
+        if runtime.coordinator.telephony_supported is False:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="telephony_not_supported",
+            )
         session_id = _resolve_session_id(runtime, service_data)
         if not await runtime.api.async_answer_call(session_id):
             raise HomeAssistantError(
@@ -346,6 +351,12 @@ def _register_call_services(hass: HomeAssistant) -> None:
         runtime: TwoNIntercomRuntimeData = entry.runtime_data
         api = runtime.api
         coordinator = runtime.coordinator
+
+        if coordinator.telephony_supported is False:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="telephony_not_supported",
+            )
 
         raw_reason = service_data.get("reason")
         reason: str | None = None
@@ -620,6 +631,17 @@ async def async_setup_entry(
     )
 
     registry = er.async_get(hass)
+    if coordinator.telephony_supported is False:
+        for suffix in ("sip_registration", "call_state"):
+            stale_entity = registry.async_get_entity_id(
+                "sensor", DOMAIN, f"{entry.entry_id}_{suffix}"
+            )
+            if stale_entity:
+                registry.async_remove(stale_entity)
+                _LOGGER.info(
+                    "Removed %s: the device reports no telephony", stale_entity
+                )
+
     camera_present = coordinator.camera_present
     if camera_present is False:
         # The device answered that it has no camera: entities created by an

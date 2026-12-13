@@ -267,6 +267,9 @@
     }
   },
   "exceptions": {
+    "telephony_not_supported": {
+      "message": "Dieses 2N-Gerät unterstützt keine Telefonie. Anrufe können nicht angenommen oder beendet werden."
+    },
     "io_control_failed": {
       "message": "Ausgang {port} der Gegensprechanlage konnte nicht geschaltet werden. Prüfen Sie, ob das API-Konto die Berechtigung zur I/O-Steuerung hat."
     },

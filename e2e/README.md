@@ -80,6 +80,12 @@ staging is still stopped before extraction but is not started again.
 Reporty: `e2e/reports/<čas>/` (`summary.json`, `context.json` s verzemi HA a firmwaru,
 `junit.xml`, logy, `triage.md`). `e2e/reports/latest` ukazuje na poslední běh.
 
+The telephony regression checks require SIP registration and call state sensors
+to exist and match the independent 2N API. The SIP fixture enables the diagnostic
+sensor on staging (reloading the entry if needed) and leaves it enabled for later
+runs, rather than skipping its state comparison. This does not change the
+intercom configuration or place, answer, or hang up calls.
+
 ## Úklid osiřelých entit (staging sdílí všechny větve)
 
 Noční běh nasazuje na jeden staging HA postupně všechny větve. Větev s platformou navíc

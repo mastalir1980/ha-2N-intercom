@@ -1387,6 +1387,7 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
         *,
         log_level: str = "debug",
         raise_on_insecure_auth: bool = False,
+        auth_errors: list[TwoNAuthenticationError] | None = None,
     ) -> dict[str, Any]:
         """Refresh a cached secondary endpoint, returning the cached value on failure."""
         fetcher: Callable[[], Awaitable[dict[str, Any]]] | None = getattr(
@@ -1410,6 +1411,8 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
             # Metadata/event refreshes defer auth retries to the polling update.
             return getattr(self, cache_attr) or {}
         except Exception as err:  # pylint: disable=broad-except
+            if auth_errors is not None and isinstance(err, TwoNAuthenticationError):
+                auth_errors.append(err)
             log_message = f"Failed to fetch {label}: %s"
             if log_level == "warning":
                 _LOGGER.warning(log_message, err)
@@ -1547,6 +1550,8 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
     async def _async_update_data(self) -> TwoNIntercomData:
         """Fetch data from API."""
         try:
+            success_counts = getattr(self.api, "device_success_counts", {})
+            auth_errors: list[TwoNAuthenticationError] = []
             # Initial setup already populated this cache. Later polls pick up
             # firmware installed through the device UI without reloading HA.
             if self.data is not None or self._system_info is None:
@@ -1555,11 +1560,15 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
                     raise_on_insecure_auth=True,
                 )
 
-            phone_status = await self._refresh_secondary_cache(
-                "_phone_status",
-                "async_get_phone_status",
-                "phone status",
-                raise_on_insecure_auth=True,
+            phone_status = (
+                await self._refresh_secondary_cache(
+                    "_phone_status",
+                    "async_get_phone_status",
+                    "phone status",
+                    raise_on_insecure_auth=True,
+                )
+                if self.telephony_supported is not False
+                else {}
             )
             # Switch caps follow config/capability events and log reconnects;
             # polling only retries an absent cache or a ten-minute safety net.
@@ -1576,6 +1585,7 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
                     "async_get_switch_caps",
                     "switch caps",
                     raise_on_insecure_auth=True,
+                    auth_errors=auth_errors,
                 )
             switch_caps = self._switch_caps or {}
             # A feature the device answered "not supported" (code 1) for is
@@ -1586,6 +1596,7 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
                     "async_get_switch_status",
                     "switch status",
                     raise_on_insecure_auth=True,
+                    auth_errors=auth_errors,
                 )
                 if switch_supported and not self._feature_not_supported("switch")
                 else {}
@@ -1597,6 +1608,7 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
                     "io caps",
                     log_level="warning",
                     raise_on_insecure_auth=True,
+                    auth_errors=auth_errors,
                 )
             io_caps = self._io_caps or {}
             io_status = (
@@ -1605,16 +1617,38 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
                     "async_get_io_status",
                     "io status",
                     raise_on_insecure_auth=True,
+                    auth_errors=auth_errors,
                 )
                 if io_supported and not self._feature_not_supported("io")
                 else {}
             )
 
             # Get current call status
-            call_status = await self.api.async_get_call_status()
+            call_status = (
+                await self.api.async_get_call_status()
+                if self.telephony_supported is not False
+                else {}
+            )
 
             self._async_sync_privilege_issues()
             refused = self._essential_refusals()
+            if self.telephony_supported is False:
+                # Cached data and system/info do not prove that an authenticated
+                # service worked during this refresh.
+                current_counts = self.api.device_success_counts
+                if not any(
+                    current_counts.get(path, 0) > success_counts.get(path, 0)
+                    for path in (
+                        "/api/switch/caps", "/api/switch/status",
+                        "/api/io/caps", "/api/io/status",
+                    )
+                ):
+                    if auth_errors:
+                        raise auth_errors[0]
+                    refused = {
+                        path: self._device_errors()[path]
+                        for path in ESSENTIAL_API_PATHS
+                    }
             if refused:
                 # Every essential call got a 2N error body: reporting success
                 # would show empty entities for a device that refuses us.
@@ -1725,6 +1759,8 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
 
     def _essential_refusals(self) -> dict[str, TwoNDeviceError]:
         """Return the essential refusals when *all* essential calls are refused."""
+        if self.telephony_supported is False:
+            return {}
         errors = self._device_errors()
         if all(path in errors for path in ESSENTIAL_API_PATHS):
             return {path: errors[path] for path in ESSENTIAL_API_PATHS}
@@ -1923,6 +1959,12 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
         """
         present = getattr(self.api, "camera_present", None)
         return present if isinstance(present, bool) else None
+
+    @property
+    def telephony_supported(self) -> bool | None:
+        """Return whether phone/call status proved telephony support."""
+        supported = getattr(self.api, "telephony_supported", None)
+        return supported if isinstance(supported, bool) else None
 
     @property
     def rtsp_server_available(self) -> bool:

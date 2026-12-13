@@ -32,6 +32,9 @@ async def async_setup_entry(
     runtime: TwoNIntercomRuntimeData = config_entry.runtime_data
     coordinator: TwoNIntercomCoordinator = runtime.coordinator
 
+    if coordinator.telephony_supported is False:
+        return
+
     async_add_entities(
         [
             TwoNIntercomSipRegistrationStatusSensor(coordinator, config_entry),
