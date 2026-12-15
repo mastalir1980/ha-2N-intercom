@@ -200,6 +200,11 @@ Detaily endpointů: [`API_REFERENCE.md`](API_REFERENCE.md).
   `CallSessionStateChanged` rings only with a non-empty `originator` other
   than `incoming` (for example, `button`). A missing originator is not a
   ring signal. Calls into the intercom never trigger the doorbell.
+- If an eligible call skips the ringing state, the first `connected` or
+  `active` log event can count as a ring using the same peer filter and
+  ring path. The coordinator remembers which sessions rang until the
+  terminal `CallSessionStateChanged` event so answering a call that already
+  rang does not trigger another ring.
 - Optional button metadata is independent of ring detection:
   `CallSessionStateChanged` with `originator=button` stores a plain numeric
   `info` string (1-3 digits after trimming, value 1..150) in
@@ -211,8 +216,8 @@ Detaily endpointů: [`API_REFERENCE.md`](API_REFERENCE.md).
   terminal event resolves to the last observed session; an individual call
   ending does not remove it. Each new ring replaces the previous ring's
   button, so unknown metadata never inherits an earlier press's number.
-  Only button 1 has been verified on real hardware (fw 3.x); other buttons
-  and the presence of this metadata on older firmware remain unverified.
+  Only button 1 has been observed on real hardware (fw 3.x and the Vario
+  in issue #147); other buttons remain unverified.
 - The opt-in `ring_on_keypress` option (off by default, in `entry.options`)
   subscribes to `KeyPressed` only when `/api/log/caps` lists it. Call-button
   keys `%1` through `%54` use the same ring counter and optional snapshot
@@ -245,8 +250,8 @@ Detaily endpointů: [`API_REFERENCE.md`](API_REFERENCE.md).
   direction/originator, session, optional stored button number, sorted canonical
   session peers, configured
   canonical filter (`all` for All calls) and the decision
-  (`rang`, `filtered by peer`, `not a ring`). Raw payloads and credential-bearing
-  peer URLs are not logged.
+  (`rang`, `rang (answered without ringing)`, `filtered by peer`, `not a ring`).
+  Raw payloads and credential-bearing peer URLs are not logged.
 - `ring_active` remains an internal short coordinator pulse
   (`DOORBELL_PULSE_DURATION = 1 s`); it no longer backs a binary sensor.
 - `ring_count` increases only when a new allowed ring starts, using the same

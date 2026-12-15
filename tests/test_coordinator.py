@@ -500,6 +500,27 @@ def _button_press_sequence(info=_UNDEFINED, *, session=32):
     ]
 
 
+def _vario_button_press_sequence(*, session=3):
+    """Replay issue #147; peers in the log are accumulated from connecting."""
+    return [
+        {"event": "CallSessionStateChanged", "params": {
+            "state": "initialized", "session": session, "originator": "button", "info": "1",
+        }},
+        {"event": "CallStateChanged", "params": {
+            "state": "connecting", "session": session, "direction": "outgoing", "peer": "7001",
+        }},
+        {"event": "CallSessionStateChanged", "params": {
+            "state": "connecting", "originator": "button", "info": "1",
+        }},
+        {"event": "CallStateChanged", "params": {
+            "state": "connected", "session": session, "direction": "outgoing",
+        }},
+        {"event": "CallSessionStateChanged", "params": {
+            "state": "connected", "originator": "button", "info": "1",
+        }},
+    ]
+
+
 class RingBusEventTests(unittest.IsolatedAsyncioTestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -817,6 +838,108 @@ class CallRingDetectionTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual(coordinator.ring_count, 1)
 
+    async def test_vario_button_call_rings_at_first_connected(self) -> None:
+        coordinator, tasks, api = self._make_coordinator()
+        with self.assertLogs(self.coordinator_module._LOGGER, level="DEBUG") as logs:
+            for index, event in enumerate(_vario_button_press_sequence()):
+                self.assertTrue(coordinator._process_log_event(event))
+                expected_count = int(index >= 3)
+                self.assertEqual(coordinator.ring_count, expected_count)
+                self.assertEqual(len(coordinator.hass.bus.events), expected_count)
+                self.assertEqual(len(tasks), expected_count)
+                self.assertEqual(coordinator.last_ring_button, 1 if expected_count else None)
+                if index == 3:
+                    first_ring_time = coordinator.last_ring_time
+                    self.assertIsNotNone(first_ring_time)
+        self.assertEqual(coordinator.last_ring_time, first_ring_time)
+        decisions = [
+            record.getMessage() for record in logs.records
+            if "decision=rang (answered without ringing)" in record.getMessage()
+        ]
+        self.assertEqual(len(decisions), 1)
+        self.assertIn("CallStateChanged state='connected'", decisions[0])
+        [(name, payload)] = coordinator.hass.bus.events
+        self.assertEqual(name, "2n_intercom_event")
+        self.assertEqual(payload["type"], "ring")
+        self.assertEqual(payload["button"], 1)
+        self.assertEqual(payload["called_peer"], "7001")
+        await asyncio.gather(*tasks)
+        api.async_get_snapshot.assert_awaited_once_with(source=None)
+        self.assertEqual(coordinator.data.ring_snapshot, b"ring-jpeg")
+
+    async def test_button_session_active_can_ring_before_call_connected(self) -> None:
+        coordinator, tasks, api = self._make_coordinator()
+        events = _vario_button_press_sequence()
+        events[-1]["params"]["state"] = "active"
+        events[-2:] = reversed(events[-2:])
+        for index, event in enumerate(events):
+            self.assertTrue(coordinator._process_log_event(event))
+            self.assertEqual(coordinator.ring_count, int(index >= 3))
+        await asyncio.gather(*tasks)
+        api.async_get_snapshot.assert_awaited_once()
+        self.assertEqual(coordinator.last_ring_button, 1)
+
+    async def test_button_call_that_rings_does_not_ring_when_answered(self) -> None:
+        coordinator, tasks, api = self._make_coordinator()
+        events = _button_press_sequence("1")
+        events[5:5] = [
+            {"event": "CallStateChanged", "params": {
+                "state": "connected", "session": 32, "direction": "outgoing",
+            }},
+            {"event": "CallSessionStateChanged", "params": {
+                "state": "connected", "originator": "button", "info": "1",
+            }},
+        ]
+        for index, event in enumerate(events):
+            self.assertTrue(coordinator._process_log_event(event))
+            self.assertEqual(coordinator.ring_count, int(index >= 3))
+            self.assertEqual(len(coordinator.hass.bus.events), int(index >= 3))
+            if index == 4:
+                ringing_time = coordinator.last_ring_time
+            elif index > 4:
+                self.assertEqual(coordinator.last_ring_time, ringing_time)
+        await asyncio.gather(*tasks)
+        api.async_get_snapshot.assert_awaited_once()
+
+    async def test_vario_answered_call_respects_session_peer_filter(self) -> None:
+        events = _vario_button_press_sequence()
+        events.insert(3, {"event": "CallStateChanged", "params": {
+            "state": "connecting", "session": 3, "direction": "outgoing", "peer": "7002",
+        }})
+        for called_id, rings in (("7001", True), ("7003", False)):
+            with self.subTest(called_id=called_id):
+                coordinator, tasks, api = self._make_coordinator(called_id=called_id)
+                for event in events:
+                    self.assertTrue(coordinator._process_log_event(event))
+                self.assertEqual(coordinator.ring_count, int(rings))
+                self.assertEqual(len(coordinator.hass.bus.events), int(rings))
+                await asyncio.gather(*tasks)
+                self.assertEqual(api.async_get_snapshot.await_count, int(rings))
+
+    async def test_vario_button_call_can_ring_again_after_session_ends(self) -> None:
+        for next_session in (3, 4):
+            with self.subTest(next_session=next_session):
+                coordinator, tasks, api = self._make_coordinator()
+                for event in _vario_button_press_sequence():
+                    self.assertTrue(coordinator._process_log_event(event))
+                individual_end = {"event": "CallStateChanged", "params": {
+                    "state": "terminated", "direction": "outgoing", "session": 3,
+                }}
+                self.assertTrue(coordinator._process_log_event(individual_end))
+                self.assertTrue(coordinator._process_log_event(_vario_button_press_sequence()[-1]))
+                self.assertEqual(coordinator.ring_count, 1)
+                self.assertTrue(coordinator._process_log_event({
+                    "event": "CallSessionStateChanged",
+                    "params": {"state": "terminated", "originator": "button"},
+                }))
+                self.assertEqual(coordinator._rung_sessions, set())
+                for event in _vario_button_press_sequence(session=next_session):
+                    self.assertTrue(coordinator._process_log_event(event))
+                self.assertEqual(coordinator.ring_count, 2)
+                self.assertEqual(len(coordinator.hass.bus.events), 2)
+                await asyncio.gather(*tasks)
+                self.assertEqual(api.async_get_snapshot.await_count, 2)
+
     async def test_call_state_requires_outgoing_direction(self) -> None:
         for direction, rings in (
             ("incoming", False),
@@ -940,6 +1063,7 @@ class CallRingDetectionTests(unittest.IsolatedAsyncioTestCase):
 
         expected_rings = int(any(ring_states))
         self.assertEqual(ring_count, expected_rings)
+        self.assertEqual(len(coordinator.hass.bus.events), expected_rings)
         self.assertEqual(len(tasks), expected_rings)
         self.assertEqual(coordinator.last_ring_time is not None, bool(expected_rings))
         self.assertEqual(coordinator.data.last_ring_time, coordinator.last_ring_time)

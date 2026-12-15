@@ -143,7 +143,8 @@ The existing **Ringing account (peer)** (`called_id`) filter matches any peer in
 the current session, including parallel/group calls. It ignores case, SIP/SIPS
 scheme, host, port, SIP parameters and the suffix after `/`, so `1234567890/2`
 matches `1234567890`. **All calls** matches all intercom-started rings, not calls
-into the intercom from My2N, Control4 or a SIP phone.
+into the intercom from My2N, Control4 or a SIP phone. The same filter applies
+when a button call connects without first reporting a ringing state.
 
 Saved relay names, door/gate types and pulse durations survive an options save
 even when no relays are detected; only the relays shown in the flow are updated.
