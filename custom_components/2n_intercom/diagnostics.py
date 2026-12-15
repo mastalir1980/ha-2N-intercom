@@ -13,6 +13,7 @@ from homeassistant.components.diagnostics import REDACTED, async_redact_data
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 
+from .api import LOG_PULL_PATH
 from .const import (
     CONF_CALLED_ID,
     CONF_FIRMWARE_CHANNEL,
@@ -154,6 +155,7 @@ async def async_get_config_entry_diagnostics(
         "access_control": {
             "log_caps_events": sorted(log_caps) if log_caps is not None else None,
             "subscribed_events": list(coordinator.subscribed_log_events),
+            "successful_log_pulls": runtime.api.device_success_counts.get(LOG_PULL_PATH, 0),
             "last_access_event": (
                 last_access_event.as_dict()
                 if last_access_event is not None

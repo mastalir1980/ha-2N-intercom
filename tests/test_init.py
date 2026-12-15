@@ -429,42 +429,98 @@ class AuthenticationSetupTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await self.init_module.async_unload_entry(self.hass, self.entry)
 
-    async def test_session_recovery_reuses_ha_factory_and_connection_settings(self) -> None:
+    async def test_log_and_poll_sessions_use_separate_digest_state_and_detach(self) -> None:
+        aiohttp = self.api_module.aiohttp
+        connector = aiohttp.TCPConnector(ssl=True)
+        sessions = []
+        requests = []
+        event = {"event": "CallStateChanged"}
+        responses = {
+            "/api/system/info": {},
+            "/api/call/status": {"state": "idle", "sessions": []},
+            "/api/camera/snapshot": b"jpeg",
+            "/api/log/subscribe": {"id": 7},
+            "/api/log/pull": {"events": [event]},
+            "/api/log/unsubscribe": {},
+        }
+
+        def create_ha_session(hass, **kwargs):
+            session = aiohttp.ClientSession(connector=connector)
+            sessions.append(session)
+
+            @asynccontextmanager
+            async def request(method, url, **kwargs):
+                self.assertFalse(session.closed)
+                path = url.removeprefix("https://intercom.local:443")
+                requests.append((session, path))
+                result = responses[path]
+                yield types.SimpleNamespace(
+                    status=200, headers={"Content-Type": "image/jpeg"},
+                    raise_for_status=Mock(), read=AsyncMock(return_value=result),
+                    json=AsyncMock(return_value={"success": True, "result": result}),
+                )
+
+            session.request = request
+            return session
+
         coordinator = self.init_module.TwoNIntercomCoordinator
         with (
             patch.object(coordinator, "async_initialize_static_caches", new=AsyncMock()),
             patch.object(coordinator, "async_start_log_listener", new=AsyncMock()),
             patch.object(coordinator, "_refresh_secondary_cache", return_value={}),
-            patch.object(self.api_module.TwoNIntercomAPI, "async_get_system_info", return_value={}),
             patch.object(
-                self.api_module.TwoNIntercomAPI, "async_get_call_status",
-                return_value={"state": "idle", "sessions": []},
+                self.api_module.TwoNIntercomAPI, "async_get_camera_caps",
+                return_value=self.api_module.CameraCapabilities(),
             ),
             patch.object(
+                aiohttp, "DigestAuthMiddleware", wraps=aiohttp.DigestAuthMiddleware
+            ) as digest,
+            patch.object(
                 self.init_module, "async_create_clientsession",
-                wraps=self.init_module.async_create_clientsession,
+                side_effect=create_ha_session,
             ) as create_session,
         ):
-            await self.init_module.async_setup_entry(self.hass, self.entry)
+            self.assertTrue(await self.init_module.async_setup_entry(self.hass, self.entry))
             api = self.entry.runtime_data.api
-            old_session = await api.async_get_session()
-            await api.async_reset_session()
-            replacement = await api.async_get_session()
+            try:
+                for generation in range(2):
+                    requests.clear()
+                    self.assertEqual(await api.async_get_call_status(), responses["/api/call/status"])
+                    self.assertEqual(await api.async_subscribe_log(["CallStateChanged"]), 7)
+                    self.assertEqual(await api.async_get_snapshot(), b"jpeg")
+                    self.assertEqual(await api.async_pull_log(7, timeout=1), [event])
+                    self.assertTrue(await api.async_unsubscribe_log(7))
+                    poll_session, log_session = sessions[-2:]
+                    self.assertIsNot(poll_session, log_session)
+                    self.assertEqual(requests, [
+                        (poll_session, "/api/call/status"),
+                        (log_session, "/api/log/subscribe"),
+                        (poll_session, "/api/camera/snapshot"),
+                        (log_session, "/api/log/pull"),
+                        (log_session, "/api/log/unsubscribe"),
+                    ])
+                    if generation == 0:
+                        await api.async_reset_session()
+                        self.assertTrue(poll_session.closed)
+                        self.assertTrue(log_session.closed)
+                        self.assertFalse(connector.closed)
+            finally:
+                self.assertTrue(await self.init_module.async_unload_entry(self.hass, self.entry))
 
-        self.assertEqual(create_session.call_count, 2)
-        first_call, second_call = create_session.call_args_list
-        self.assertEqual(first_call.args, (self.hass,))
-        self.assertEqual(second_call.args, (self.hass,))
-        self.assertTrue(first_call.kwargs["verify_ssl"])
-        self.assertTrue(second_call.kwargs["verify_ssl"])
-        self.assertIsNot(
-            first_call.kwargs["middlewares"][0],
-            second_call.kwargs["middlewares"][0],
-        )
-        self.assertTrue(old_session.closed)
-        self.assertFalse(replacement.closed)
-        self.assertFalse(api._owns_session)
-        await self.init_module.async_unload_entry(self.hass, self.entry)
+        self.assertEqual(create_session.call_count, 4)
+        middlewares = set()
+        for call in create_session.call_args_list:
+            self.assertEqual(call.args, (self.hass,))
+            self.assertTrue(call.kwargs["verify_ssl"])
+            middleware, = call.kwargs["middlewares"]
+            middlewares.add(middleware)
+        self.assertEqual(len(middlewares), 4)
+        self.assertEqual(digest.call_count, 4)
+        for call in digest.call_args_list:
+            self.assertEqual(call.args, ("user", "secret"))
+            self.assertEqual(call.kwargs, {"preemptive": False})
+        self.assertTrue(all(session.closed for session in sessions))
+        self.assertFalse(connector.closed)
 
 
 class MacBackfillSetupTests(unittest.IsolatedAsyncioTestCase):

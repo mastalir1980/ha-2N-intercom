@@ -43,6 +43,7 @@ IO_CAPS_PATH = "/api/io/caps"
 IO_STATUS_PATH = "/api/io/status"
 IO_CTRL_PATH = "/api/io/ctrl"
 LOG_CAPS_PATH = "/api/log/caps"
+LOG_PULL_PATH = "/api/log/pull"
 GRANT_ACCESS_PATH = "/api/accesspoint/grantaccess"
 RTSP_PROBE_TIMEOUT = 3
 
@@ -497,6 +498,7 @@ class TwoNIntercomAPI:
         allow_insecure: bool = False,
         session_factory: Callable[[], aiohttp.ClientSession] | None = None,
         allow_basic_fallback: bool = True,
+        log_session_factory: Callable[[], aiohttp.ClientSession] | None = None,
     ) -> None:
         """Initialize the API client."""
         self.host = host
@@ -514,6 +516,8 @@ class TwoNIntercomAPI:
         self._session: aiohttp.ClientSession | None = session
         self._owns_session: bool = session is None
         self._session_factory = session_factory
+        self._log_session_factory = log_session_factory
+        self._log_session: aiohttp.ClientSession | None = None
         self._base_url = f"{protocol}://{host}:{port}"
         self._camera_capabilities = CameraCapabilities()
         # Last 2N refusal per request path; a successful answer removes the
@@ -779,7 +783,12 @@ class TwoNIntercomAPI:
         headers: dict[str, str] | None = None,
     ) -> AsyncIterator[aiohttp.ClientResponse]:
         """Send a request using Digest auth middleware with Basic fallback."""
-        session = await self.async_get_session()
+        if self._log_session_factory is not None and path.startswith("/api/log/"):
+            if self._log_session is None or self._log_session.closed:
+                self._log_session = self._log_session_factory()
+            session = self._log_session
+        else:
+            session = await self.async_get_session()
         url = f"{self._base_url}{path}"
         request_kwargs: dict[str, Any] = {}
         if params is not None:
@@ -790,13 +799,18 @@ class TwoNIntercomAPI:
             request_kwargs["headers"] = headers
 
         async with session.request(method, url, **request_kwargs) as response:
-            if not self._requires_basic_auth(response):
+            challenge = response.headers.get("WWW-Authenticate", "")
+            if (
+                response.status == 401
+                and challenge.lower().split(maxsplit=1)[:1] == ["digest"]
+            ):
+                # Exiting this context releases the 401. With preemptive=False,
+                # the next request starts a new Digest challenge/response.
+                _LOGGER.debug("Retrying %s after a Digest re-challenge", path)
+            elif not self._requires_basic_auth(response) or not self.allow_basic_fallback:
                 yield response
                 return
-            if not self.allow_basic_fallback:
-                yield response
-                return
-            if not self._basic_auth_permitted():
+            elif not self._basic_auth_permitted():
                 _LOGGER.warning(
                     "2N host=%s requested HTTP Basic auth without verified HTTPS "
                     "(protocol=%s, verify_ssl=%s); refusing to send recoverable "
@@ -812,13 +826,10 @@ class TwoNIntercomAPI:
                     "HTTP Basic authentication requires verified HTTPS or "
                     "the explicit allow_insecure opt-in"
                 )
+            else:
+                request_kwargs["auth"] = self._get_basic_auth()
 
-        async with session.request(
-            method,
-            url,
-            auth=self._get_basic_auth(),
-            **request_kwargs,
-        ) as response:
+        async with session.request(method, url, **request_kwargs) as response:
             yield response
 
     @asynccontextmanager
@@ -849,20 +860,25 @@ class TwoNIntercomAPI:
             yield response
 
     async def async_close(self) -> None:
-        """Close the API session if we own it.
+        """Close owned sessions and detach sessions made by the HA factories.
 
-        HA-managed sessions (injected via ``__init__``) are cleaned up by
-        the ``async_create_clientsession`` lifecycle helper, so we must
-        not close them ourselves.
+        A caller that injects a session without a factory manages its lifecycle.
         """
-        if not self._owns_session:
-            return
-        if self._session and not self._session.closed:
-            await self._session.close()
-            self._session = None
+        if self._owns_session or self._session_factory is not None:
+            await self.async_reset_session()
+        else:
+            self._detach_log_session()
+
+    def _detach_log_session(self) -> None:
+        """Discard the log session while keeping HA's shared connector open."""
+        session = self._log_session
+        self._log_session = None
+        if session is not None and not session.closed:
+            session.detach()
 
     async def async_reset_session(self) -> None:
-        """Discard cached Digest state without closing HA's shared connector."""
+        """Discard both sessions' Digest state without closing HA's connector."""
+        self._detach_log_session()
         session = self._session
         self._session = None
         if session is not None and not session.closed:
@@ -1409,7 +1425,7 @@ class TwoNIntercomAPI:
             async with async_timeout.timeout(API_TIMEOUT + (timeout or 0)):
                 async with self._async_request(
                     "GET",
-                    "/api/log/pull",
+                    LOG_PULL_PATH,
                     params=params,
                 ) as response:
                     if response.status == 401:
@@ -1440,7 +1456,7 @@ class TwoNIntercomAPI:
                     log_device_error(
                         logging.DEBUG,
                         "log pull",
-                        "/api/log/pull",
+                        LOG_PULL_PATH,
                         params,
                         error,
                     )
@@ -1452,6 +1468,7 @@ class TwoNIntercomAPI:
 
             events = result.get("events", [])
             if isinstance(events, list):
+                self._record_device_result(LOG_PULL_PATH, None, "log pull")
                 return [event for event in events if isinstance(event, dict)]
             return []
 

@@ -186,7 +186,7 @@ b.box(360, 300, 320, 60,
 
 # API client
 b.box(360, 410, 320, 70,
-      "api.py — TwoNIntercomAPI\nHTTP (Digest→Basic) + RTSP probe", ORANGE, font=16)
+      "api.py — TwoNIntercomAPI\nHTTP (Digest→Basic) + RTSP probe\nSeparate log and polling sessions", ORANGE, font=16)
 
 # Device
 b.box(360, 540, 320, 70,

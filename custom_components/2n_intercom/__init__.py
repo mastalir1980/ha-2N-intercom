@@ -531,6 +531,8 @@ async def async_setup_entry(
         verify_ssl=verify_ssl,
         session=_create_session(),
         session_factory=_create_session,
+        # A separate invocation gives log requests their own Digest state.
+        log_session_factory=_create_session,
         rtsp_username=rtsp_username,
         rtsp_password=rtsp_password,
         allow_insecure=allow_insecure,

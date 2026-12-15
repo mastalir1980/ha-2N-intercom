@@ -276,6 +276,7 @@ For initial setup, a dedicated error tells you to switch the device's **Services
 **Breaking security change:** after upgrading, an existing Basic entry using unverified HTTPS no longer connects unless it already has the opt-in. A log warning, a Repair issue and a dedicated reauth error point to the remedies. Prefer Digest, or install a trusted certificate and enable TLS verification in **Reconfigure**. If you explicitly accept the risk of exposing the API password, use **Settings → Devices & Services → 2N Intercom → ⋮ → Reconfigure → Allow insecure connection**. The Repair issue clears after a successful update or entry unload.
 
 ### Reauth notification keeps reappearing
+- A Digest challenge that succeeds on retry does not trigger reauth. Home Assistant asks for credentials again after three consecutive polling updates fail authentication.
 - Credentials really are wrong, or the account is locked on the device. Clear it via the 2N web UI, then complete the reauth flow
 - If a service requires Basic auth over HTTP or unverified HTTPS, configure Digest on the device or use HTTPS with a trusted certificate and verification enabled. The explicit insecure opt-in is in **Reconfigure**, as described above.
 

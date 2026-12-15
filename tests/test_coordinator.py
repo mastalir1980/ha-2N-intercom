@@ -2650,23 +2650,36 @@ class AsyncUpdateDataErrorTests(unittest.IsolatedAsyncioTestCase):
     async def test_consecutive_auth_errors_raise_config_entry_auth_failed(self) -> None:
         """After NUM_AUTH_ERRORS consecutive 401s, the reauth flow triggers."""
         api_module = sys.modules["custom_components.2n_intercom.api"]
-        api = self._base_api()
-        api.async_get_call_status = lambda self=None: (_ for _ in ()).throw(
-            api_module.TwoNAuthenticationError("bad creds")
+        attempts = []
+
+        @asynccontextmanager
+        async def request(method, url, **kwargs):
+            attempts.append((method, url, kwargs))
+            yield types.SimpleNamespace(
+                status=401, headers={"WWW-Authenticate": "Digest realm=device"},
+            )
+
+        http_api = api_module.TwoNIntercomAPI(
+            "intercom.local", "test-user", "test-password",
+            session=types.SimpleNamespace(closed=False, request=request),
         )
+        api = self._base_api()
+        api.async_get_call_status = http_api.async_get_call_status
 
         hass = types.SimpleNamespace()
         c = self.coordinator_module.TwoNIntercomCoordinator(hass, api)
 
         threshold = self.coordinator_module.NUM_AUTH_ERRORS
-        for _ in range(threshold - 1):
+        for refresh in range(1, threshold):
             with self.assertRaises(self.UpdateFailed):
                 await c._async_update_data()
+            self.assertEqual(len(attempts), 2 * refresh)
 
         with self.assertRaises(self.coordinator_module.ConfigEntryAuthFailed) as ctx:
             await c._async_update_data()
         self.assertIn("Authentication failed", str(ctx.exception))
         self.assertEqual(c._auth_error_count, threshold)
+        self.assertEqual(len(attempts), 2 * threshold)
 
     async def test_auth_error_count_resets_on_success(self) -> None:
         """A successful poll between auth errors resets the counter."""

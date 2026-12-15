@@ -131,6 +131,7 @@ def load_diagnostics_module():
 
 class FakeCoordinator:
     def __init__(self) -> None:
+        self.api = types.SimpleNamespace(device_success_counts={})
         self.last_update_success = True
         self.update_interval = timedelta(seconds=5)
         self.system_info = {
@@ -229,7 +230,7 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         entry = FakeConfigEntry()
         entry.runtime_data = coordinator_module.TwoNIntercomRuntimeData(
             coordinator=coordinator,
-            api=types.SimpleNamespace(),
+            api=coordinator.api,
             loaded_platforms=["camera", "binary_sensor", "lock", "sensor"],
         )
 
@@ -249,7 +250,7 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         entry = FakeConfigEntry()
         entry.runtime_data = coordinator_module.TwoNIntercomRuntimeData(
             coordinator=coordinator,
-            api=types.SimpleNamespace(),
+            api=coordinator.api,
             loaded_platforms=["camera"],
         )
 
@@ -264,11 +265,12 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_diagnostics_redacts_entry_mac_address(self) -> None:
         coordinator_module = sys.modules["custom_components.2n_intercom.coordinator"]
+        coordinator = FakeCoordinator()
         entry = FakeConfigEntry()
         entry.data["mac_address"] = "001122AABBCC"
         entry.runtime_data = coordinator_module.TwoNIntercomRuntimeData(
-            coordinator=FakeCoordinator(),
-            api=types.SimpleNamespace(),
+            coordinator=coordinator,
+            api=coordinator.api,
             loaded_platforms=["camera"],
         )
 
@@ -301,7 +303,7 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
                     coordinator.system_info["deviceName"] = entry.title
                 original_data = deepcopy(entry.data)
                 entry.runtime_data = coordinator_module.TwoNIntercomRuntimeData(
-                    coordinator=coordinator, api=types.SimpleNamespace(),
+                    coordinator=coordinator, api=coordinator.api,
                 )
 
                 result = await self.diag_module.async_get_config_entry_diagnostics(None, entry)
@@ -333,7 +335,7 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         original_system_info = deepcopy(coordinator.system_info)
         original_options = deepcopy(entry.options)
         entry.runtime_data = coordinator_module.TwoNIntercomRuntimeData(
-            coordinator=coordinator, api=types.SimpleNamespace(),
+            coordinator=coordinator, api=coordinator.api,
         )
 
         result = await self.diag_module.async_get_config_entry_diagnostics(None, entry)
@@ -371,7 +373,7 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         original_status = deepcopy(coordinator.phone_status)
         entry = FakeConfigEntry()
         entry.runtime_data = coordinator_module.TwoNIntercomRuntimeData(
-            coordinator=coordinator, api=types.SimpleNamespace(),
+            coordinator=coordinator, api=coordinator.api,
         )
 
         result = await self.diag_module.async_get_config_entry_diagnostics(None, entry)
@@ -409,7 +411,7 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         }]}
         entry = FakeConfigEntry()
         entry.runtime_data = coordinator_module.TwoNIntercomRuntimeData(
-            coordinator=coordinator, api=types.SimpleNamespace(),
+            coordinator=coordinator, api=coordinator.api,
         )
 
         result = await self.diag_module.async_get_config_entry_diagnostics(None, entry)
@@ -427,7 +429,7 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         entry = FakeConfigEntry()
         entry.options["called_id"] = coordinator.called_peer
         entry.runtime_data = coordinator_module.TwoNIntercomRuntimeData(
-            coordinator=coordinator, api=types.SimpleNamespace(),
+            coordinator=coordinator, api=coordinator.api,
         )
 
         result = await self.diag_module.async_get_config_entry_diagnostics(None, entry)
@@ -450,7 +452,7 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
                 coordinator.caller_info = {}
                 entry = FakeConfigEntry()
                 entry.runtime_data = coordinator_module.TwoNIntercomRuntimeData(
-                    coordinator=coordinator, api=types.SimpleNamespace(),
+                    coordinator=coordinator, api=coordinator.api,
                 )
 
                 result = await self.diag_module.async_get_config_entry_diagnostics(None, entry)
@@ -467,7 +469,7 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         entry = FakeConfigEntry()
         entry.runtime_data = coordinator_module.TwoNIntercomRuntimeData(
             coordinator=coordinator,
-            api=types.SimpleNamespace(),
+            api=coordinator.api,
             loaded_platforms=["camera"],
         )
 
@@ -484,7 +486,7 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         coordinator.system_info["swVersion"] = "3.1.0"
         entry = FakeConfigEntry()
         entry.runtime_data = coordinator_module.TwoNIntercomRuntimeData(
-            coordinator=coordinator, api=types.SimpleNamespace(),
+            coordinator=coordinator, api=coordinator.api,
             firmware_latest_version="3.10.0",
         )
         for options, channel in (
@@ -510,7 +512,7 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         entry = FakeConfigEntry()
         entry.runtime_data = coordinator_module.TwoNIntercomRuntimeData(
             coordinator=coordinator,
-            api=types.SimpleNamespace(),
+            api=coordinator.api,
             loaded_platforms=["camera", "binary_sensor", "lock", "sensor"],
         )
 
@@ -530,6 +532,7 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         coordinator = FakeCoordinator()
         coordinator.log_caps = frozenset({"CardEntered", "CallStateChanged"})
         coordinator.subscribed_log_events = ("CallStateChanged", "CardEntered")
+        coordinator.api.device_success_counts["/api/log/pull"] = 4
         coordinator.last_access_event = coordinator_module.AccessEvent(
             event_type="CardEntered",
             timestamp=datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc),
@@ -545,7 +548,7 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         entry.options = {"grant_access_user": "abc"}
         entry.runtime_data = coordinator_module.TwoNIntercomRuntimeData(
             coordinator=coordinator,
-            api=types.SimpleNamespace(),
+            api=coordinator.api,
             loaded_platforms=["camera"],
         )
 
@@ -554,6 +557,7 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         access = result["access_control"]
         self.assertEqual(access["log_caps_events"], ["CallStateChanged", "CardEntered"])
         self.assertEqual(access["subscribed_events"], ["CallStateChanged", "CardEntered"])
+        self.assertEqual(access["successful_log_pulls"], 4)
         event = access["last_access_event"]
         self.assertEqual(event["event_type"], "CardEntered")
         self.assertTrue(event["granted"])
@@ -572,7 +576,7 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         hass = types.SimpleNamespace(bus=EventBus())
         api_module = sys.modules["custom_components.2n_intercom.api"]
         coordinator = coordinator_module.TwoNIntercomCoordinator(
-            hass, types.SimpleNamespace(camera_transport_info=api_module.CameraTransportInfo()),
+            hass, api_module.TwoNIntercomAPI("intercom.local", "test-user", "test-password"),
             config_entry=entry,
         )
         coordinator._log_caps = frozenset({"CardEntered", "FingerEntered", "CallStateChanged"})

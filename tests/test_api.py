@@ -1041,6 +1041,7 @@ class CallControlApiTests(unittest.IsolatedAsyncioTestCase):
             result,
             [{"event": "CallStateChanged", "params": {"state": "ringing"}}],
         )
+        self.assertEqual(api.device_success_counts["/api/log/pull"], 1)
         self.assertEqual(
             api.requests,
             [
@@ -1396,7 +1397,7 @@ class AuthenticationRequestTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(calls[1][2]["auth"].login, "api-user")
                     self.assertEqual(calls[1][2]["auth"].password, "test-secret")
 
-    async def test_digest_path_is_unaffected_for_every_transport_combination(self) -> None:
+    async def test_digest_does_not_fall_back_to_basic_on_any_transport(self) -> None:
         for protocol, verify_ssl, opt_in, status in product(
             ("http", "https"), (False, True), (False, True), (200, 401)
         ):
@@ -1427,8 +1428,68 @@ class AuthenticationRequestTests(unittest.IsolatedAsyncioTestCase):
                     async with api._async_request("GET", "/api/call/status") as result:
                         self.assertIs(result, response)
                     warning.assert_not_called()
-                self.assertEqual(calls, [{}])
+                self.assertEqual(calls, [{}, {}] if status == 401 else [{}])
                 await api.async_close()
+
+    async def test_extra_digest_challenge_can_recover_call_status(self) -> None:
+        # session.request exposes the final response after the middleware's retry.
+        rejected = SimpleNamespace(
+            status=401,
+            headers={"WWW-Authenticate": 'dIgEsT realm="test-realm", nonce="test-nonce"'},
+        )
+        call_status = {"state": "idle", "sessions": []}
+        accepted = SimpleNamespace(
+            status=200, headers={}, raise_for_status=Mock(),
+            json=AsyncMock(return_value={"success": True, "result": call_status}),
+        )
+        responses = iter((accepted, rejected, accepted))
+        calls = []
+        released = []
+
+        @asynccontextmanager
+        async def request(method, url, **kwargs):
+            self.assertEqual(len(released), len(calls))
+            calls.append((method, url, kwargs))
+            response = next(responses)
+            try:
+                yield response
+            finally:
+                released.append(response)
+
+        api = self.api_module.TwoNIntercomAPI(
+            "intercom.local", "test-user", "test-password",
+            session=SimpleNamespace(closed=False, request=request),
+            allow_basic_fallback=False,
+        )
+        self.assertEqual(await api.async_get_call_status(), call_status)
+        with self.assertLogs(self.api_module._LOGGER, level="DEBUG") as logs:
+            self.assertEqual(await api.async_get_call_status(), call_status)
+
+        self.assertEqual(calls, [("GET", "https://intercom.local:443/api/call/status", {})] * 3)
+        self.assertEqual(released, [accepted, rejected, accepted])
+        record, = logs.records
+        self.assertEqual(record.levelno, logging.DEBUG)
+        self.assertEqual(record.getMessage(), "Retrying /api/call/status after a Digest re-challenge")
+
+    async def test_digest_retry_raises_auth_error_if_credentials_still_rejected(self) -> None:
+        calls = []
+
+        @asynccontextmanager
+        async def request(method, url, **kwargs):
+            calls.append(kwargs)
+            yield SimpleNamespace(
+                status=401, headers={"WWW-Authenticate": "Digest realm=device"},
+            )
+
+        api = self.api_module.TwoNIntercomAPI(
+            "intercom.local", "test-user", "test-password",
+            session=SimpleNamespace(closed=False, request=request), verify_ssl=True,
+        )
+        with self.assertRaisesRegex(
+            self.api_module.TwoNAuthenticationError, "invalid credentials"
+        ):
+            await api.async_get_call_status()
+        self.assertEqual(calls, [{}, {}])
 
     async def test_connection_test_propagates_insecure_auth_refusal(self) -> None:
         calls = []
@@ -2298,6 +2359,12 @@ class AdditionalApiMethodTests(unittest.IsolatedAsyncioTestCase):
         })
         result = await api.async_pull_log(99)
         self.assertEqual(result, [])
+        self.assertNotIn("/api/log/pull", api.device_success_counts)
+
+    async def test_empty_log_pull_still_counts_as_success(self) -> None:
+        api = self._make_api({"success": True, "result": {"events": []}})
+        self.assertEqual(await api.async_pull_log(99), [])
+        self.assertEqual(api.device_success_counts["/api/log/pull"], 1)
 
     async def test_pull_log_non_dict(self) -> None:
         api = self._make_api("not a dict")
