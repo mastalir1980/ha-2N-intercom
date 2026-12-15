@@ -178,19 +178,29 @@ The integration provides optional **RTSP username** and **RTSP password** fields
 
 ## Installation
 
-### HACS (recommended)
+<!-- ha-marketplace:exclude-start -->
 
-1. Open HACS → Integrations
-2. Three-dot menu → Custom repositories
-3. Add `https://github.com/savek-cc/ha-2N-intercom` as an integration
-4. Install **2N Intercom**
-5. Restart Home Assistant
+Marketplace and HACS both include [mastalir1980/ha-2N-intercom](https://github.com/mastalir1980/ha-2N-intercom) in their default list.
+
+### Marketplace (Home Assistant 2026.11+)
+
+1. In Home Assistant, go to **Settings → Marketplace**.
+2. Search for **2N Intercom** and open its listing.
+3. Click **Install** and restart Home Assistant when prompted.
+
+### HACS (Home Assistant before 2026.11)
+
+1. Open **HACS** from the Home Assistant sidebar.
+2. Search for **2N Intercom** and open its listing.
+3. Click **Download** and restart Home Assistant.
 
 ### Manual installation
 
 1. Copy `custom_components/2n_intercom` into your HA `config/custom_components/`
 2. Restart Home Assistant
 3. Settings → Devices & Services → **+ Add Integration** → 2N Intercom
+
+<!-- ha-marketplace:exclude-end -->
 
 ### Removing the integration
 
@@ -866,4 +876,4 @@ Originally created by [mastalir1980](https://github.com/mastalir1980/ha-2N-inter
 
 ## Support
 
-Open an issue on the [savek-cc fork](https://github.com/savek-cc/ha-2N-intercom/issues).
+Open an issue in the [2N Intercom issue tracker](https://github.com/mastalir1980/ha-2N-intercom/issues).
