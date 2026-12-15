@@ -120,12 +120,15 @@ Prefer HTTPS with certificate verification. Factory self-signed certificates use
 
 **Upgrade notice (breaking security change):** existing entries using Basic with an unverified HTTPS certificate stop connecting, just like HTTP Basic entries without the opt-in. Saved connection settings are not changed automatically. A log warning, a Repair issue and the reauth error explain the fix: use Digest, or install a trusted certificate and enable certificate verification in **Reconfigure**. Only if you accept the risk of exposing the API password, open **Settings → Devices & services → 2N Intercom → ⋮ → Reconfigure → Allow insecure connection**. The Repair issue clears after a successful update or entry unload.
 
-An isolated authentication failure refreshes the Digest session without immediately
-asking for credentials again. Three consecutive failed poll updates trigger reauth;
-a successful update resets the counter. During startup, authentication retries
-happen within the same setup attempt so an invalid stored password still triggers
-reauth instead of leaving the integration in an endless setup-retry loop.
-Session recovery preserves Home Assistant's shared HTTP connector.
+If the device returns another Digest challenge after the middleware's retry, the
+integration tries once more with a fresh challenge before counting an authentication
+failure. The event listener uses its own Digest session, separate from polling and
+camera requests. After an authentication failure, session recovery preserves Home
+Assistant's shared HTTP connector. Three consecutive polling updates that fail
+authentication trigger reauth; a successful update resets the counter. During
+startup, those retries happen within the same setup attempt so an invalid stored
+password still triggers reauth instead of leaving the integration in an endless
+setup-retry loop.
 
 The same username and password must work for every service group the integration touches. **Don't try to "simplify" `_async_request`** by hard-coding one scheme — the dual-auth path exists exactly because the device exposes the choice per service group.
 

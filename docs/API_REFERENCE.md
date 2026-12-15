@@ -13,6 +13,14 @@ Všechny HTTP odpovědi mají tvar:
 Autentizace: **HTTP Digest** (middleware, `preemptive=False`), s **fallbackem na
 Basic**, pokud zařízení vrátí `401` s `WWW-Authenticate: Basic`.
 
+`aiohttp.DigestAuthMiddleware` shares its challenge and nonce count across
+concurrent requests on the same session. Config entries use a separate session
+and middleware for `/api/log/*`, including the blocking pull, so log requests
+do not share Digest state with polling or snapshots. If a Digest `401` remains
+after the middleware's retry, the API client releases it and sends the request
+once more on the same session to get a fresh challenge. Basic fallback is
+unchanged.
+
 ## HTTP endpointy
 
 | Endpoint | Metoda | Použití v kódu | Poznámka |

@@ -18,7 +18,7 @@ Diagramy (otevři v [excalidraw.com](https://excalidraw.com) nebo VS Code rozš�
 
 | Soubor | Role |
 |---|---|
-| `__init__.py` | Životní cyklus config entry (`async_setup_entry` / `async_unload_entry`), registrace služeb `answer_call` / `hangup_call`, vytvoření HA `aiohttp` session s Digest middleware, start/stop log-listeneru. |
+| `__init__.py` | Config-entry lifecycle, service registration, Home Assistant session factories, and log-listener start/stop. |
 | `config_flow.py` | `ConfigFlow` (user / reauth / reconfigure) a `OptionsFlowWithReload` (chování: polling, kamera, relé). Auto-detekce protokolu/portu. |
 | `coordinator.py` | `TwoNIntercomCoordinator` (rozšiřuje `DataUpdateCoordinator`). Drží cache stavů, zpracovává log-události, řídí ring/motion detekci, background long-poll task. |
 | `api.py` | `TwoNIntercomAPI` – bezstavový HTTP klient. Parsování chyb 2N, kamera caps/transport, RTSP digest probe, řízení relé, snapshot. |
@@ -40,7 +40,7 @@ Diagramy (otevři v [excalidraw.com](https://excalidraw.com) nebo VS Code rozš�
 ```
 HA Core
   └─ __init__.async_setup_entry
-       ├─ vytvoří aiohttp session (DigestAuthMiddleware, preemptive=False)
+       ├─ HA aiohttp sessions: log and polling/camera (one Digest middleware each)
        ├─ TwoNIntercomAPI                (HTTP/RTSP klient – bez stavu HA)
        ├─ TwoNIntercomCoordinator        (cache + události + polling)
        │     └─ background log listener   (subscribe → pull → apply)
@@ -49,6 +49,12 @@ HA Core
 
 `api.py` nezávisí na ničem z HA (jen `aiohttp`), takže je testovatelný samostatně
 a používá se i v config flow před vytvořením entry.
+
+Digest challenges and nonce counts live on each `DigestAuthMiddleware`
+instance, not on individual requests. Both sessions use HA's
+`async_create_clientsession` with their own `DigestAuthMiddleware(preemptive=False)`,
+so subscribe, pull, and unsubscribe can run without sharing Digest state with
+polling or camera requests. No request lock blocks polling behind the long poll.
 
 ---
 
@@ -143,7 +149,8 @@ readable. Redaction does not mutate config entry data or coordinator caches.
 ## Tok dat
 
 ### 1. Setup
-1. `async_setup_entry` vytvoří session + API + koordinátor.
+1. `async_setup_entry` creates the API and coordinator and supplies factories
+   for the polling/camera and log sessions.
 2. `async_initialize_static_caches()` jednorázově načte *statické* deskriptory:
    `system/info`, `system/caps`, `switch/caps`, `io/caps`, camera transport.
    (Refetch každých pár sekund by zbytečně generoval ~17k requestů/den.)
@@ -317,9 +324,11 @@ Relé označené uživatelem jako `gate` se přeskočí ve switch a místo toho 
   zruší při unloadu. Navíc `EVENT_HOMEASSISTANT_STOP` listener volá
   `async_stop_log_listener()` před fází *final writes*, aby long-poll request
   stihl skončit (jinak HA hlásí "still running after final writes").
-- `async_unload_entry` odpojí přesně ty platformy, které byly nahrané
-  (`runtime_data.loaded_platforms`), zastaví listener, zavře API session
-  (jen pokud ji integrace vlastní) a vynuluje `runtime_data`.
+- `async_unload_entry` unloads the platforms in `runtime_data.loaded_platforms`,
+  stops the listener, detaches both API sessions, and clears `runtime_data`.
+  Authentication recovery via `async_reset_session` also detaches both sessions
+  without closing HA's shared connector; the next request recreates its session.
+  Config-flow clients close the sessions they own.
 
 ---
 
@@ -331,6 +340,8 @@ Relé označené uživatelem jako `gate` se přeskočí ve switch a místo toho 
   Content-Type"` = skutečné selhání → rozlišuje se podle `description`.
 - Call-control používá **GET** (ne POST), protože firmware 2.50.0.76.2 odmítá
   aiohttp POST bez těla.
-- Koordinátor: `TwoNAuthenticationError` → `ConfigEntryAuthFailed` (spustí
-  reauth flow); spojení → retry/backoff přes `update_interval`, po `MAX_RETRIES`
-  `ConfigEntryNotReady`.
+- On a Digest `401` after the middleware's retry, the API re-sends once to get a
+  fresh challenge. The coordinator sees an authentication failure only if
+  authentication still fails and triggers reauth after `NUM_AUTH_ERRORS`
+  consecutive failed updates. Connection failures still use retry/backoff via
+  `update_interval` and raise `ConfigEntryNotReady` after `MAX_RETRIES`.
