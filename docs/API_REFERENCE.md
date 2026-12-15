@@ -102,7 +102,7 @@ Mapování událost → akce koordinátoru:
 | `AccessLimited` (`state=in/out`) | `last_access_event` (`in` = denied) | `access_limited` |
 | `ApiAccessRequested` | `last_access_event` (credential `api`, výsledek grant_access) | `api_access_requested` |
 | `DirectoryChanged` | zahodí cache jmen z `dir/query` | None |
-| `CallStateChanged` ringing (první) | snímek `camera/snapshot` → entita `image.*_last_ring` (jen se zapnutou kamerou) | No additional event |
+| První započítané zazvonění | snímek `camera/snapshot` → entita `image.*_last_ring` (jen se zapnutou kamerou) | No additional event |
 
 The bus fires immediately for every accepted access log event, not just the last
 event of a pull batch. Every payload includes `device_id`, `config_entry_id`,
@@ -377,6 +377,13 @@ při dalších pollech jen jako DEBUG. Koordinátor z toho po každém pollu vyv
   Příchozí hovor může být auto-answered ve stejné sekundě (`ringing` →
   `connected`). Další hodnoty `originator` (klávesnice, displej, API) zatím
   nepozorovány; zda je posílá fw 2.50, neověřeno.
+- **Hovor bez fáze `ringing`** (2N Helios IP Vario, fw 2.50 a 2.46,
+  [#147](https://github.com/mastalir1980/ha-2N-intercom/issues/147)): po stisku
+  tlačítka se objevilo pořadí session `initialized` → call `connecting` →
+  session `connecting` → call `connected` → session `connected`. Pokud už
+  relace nezazvonila, první odpovídající událost `connected` nebo `active`
+  vyvolá jedno zazvonění. Filtr volaného účtu platí i tady; příchozí hovory
+  nezvoní.
 - **Doorbell button metadata** (fw 3.x captures, TASK-29 and TASK-77):
   `info="1"` with `originator=button` was present in all four
   `CallSessionStateChanged` events (`initialized`, `connecting`, `ringing`,
@@ -387,6 +394,6 @@ při dalších pollech jen jako DEBUG. Koordinátor z toho po každém pollu vyv
   1..150, is accepted; missing, empty, non-numeric or out-of-range values
   are ignored without affecting ring detection. With `ring_on_keypress`,
   the existing accepted call-button keys `%1`..`%54` supply their number
-  directly from `KeyPressed`. Only button 1 has been verified on real
-  hardware; numbers 2 and above and metadata on fw 2.50 remain unverified.
+  directly from `KeyPressed`. Only button 1 has been observed on real
+  hardware, including on the Vario in issue #147.
   Older firmware may omit the metadata, in which case `button` is absent.

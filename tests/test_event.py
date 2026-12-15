@@ -9,7 +9,12 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 from _stubs import ENTITY_PATH, EVENT_PATH, EventBus, install_event_stubs, load_module
-from test_coordinator import _UNDEFINED, _button_press_sequence, load_coordinator_module
+from test_coordinator import (
+    _UNDEFINED,
+    _button_press_sequence,
+    _vario_button_press_sequence,
+    load_coordinator_module,
+)
 
 
 def load_event_module():
@@ -149,6 +154,37 @@ class DoorbellEventTests(unittest.IsolatedAsyncioTestCase):
                 coordinator._publish_event_state()
 
                 entity._trigger_event.assert_called_once_with("ring", {"called_peer": "100"})
+
+    async def test_vario_answered_call_emits_doorbell_event_with_button(self) -> None:
+        for publish_each in (True, False):
+            with self.subTest(publish_each=publish_each):
+                coordinator = self._coordinator()
+                entity = self._entity(coordinator)
+                await entity.async_added_to_hass()
+                for event in _vario_button_press_sequence():
+                    self.assertTrue(coordinator._process_log_event(event))
+                    if publish_each:
+                        coordinator._publish_event_state()
+                coordinator._publish_event_state()
+                entity._trigger_event.assert_called_once_with(
+                    "ring", {"button": 1, "called_peer": "7001"}
+                )
+
+    async def test_vario_answered_call_does_not_repeat_a_keypress_ring(self) -> None:
+        coordinator = self._coordinator(ring_on_keypress=True)
+        entity = self._entity(coordinator)
+        await entity.async_added_to_hass()
+        self.assertTrue(coordinator._process_log_event({
+            "event": "KeyPressed", "params": {"key": "%1"},
+        }))
+        coordinator._publish_event_state()
+        keypress_time = coordinator.last_ring_time
+        for event in _vario_button_press_sequence():
+            coordinator._process_log_event(event)
+            coordinator._publish_event_state()
+        entity._trigger_event.assert_called_once_with("ring", {"button": 1})
+        self.assertEqual(coordinator.last_ring_time, keypress_time)
+        self.assertEqual(len(coordinator.hass.bus.events), 1)
 
     async def test_bus_and_entity_share_ring_attributes_including_button(self) -> None:
         coordinator = self._coordinator()

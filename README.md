@@ -36,6 +36,7 @@ Home Assistant custom integration for 2N IP Intercom systems with camera, doorbe
 ### Doorbell and call lifecycle
 - **Event-driven ring detection** via `/api/log/subscribe` + `/api/log/pull` background loop with automatic re-subscribe and exponential backoff
 - Only calls started by the intercom trigger the doorbell (for example, a visitor button press); calls into the intercom from My2N, Control4, or a SIP phone do not
+- If a button call is answered before it reaches a ringing state, the doorbell fires when the call connects. The ringing-account filter still applies
 - **Event-driven state updates** for switches, IO, SIP registration, and device config changes via the same subscription channel
 - **Doorbell event** (`event.<intercom>_doorbell`, device class `doorbell`) is the only doorbell entity. It emits one `ring` per intercom-started ring, with `button` (the integer call-button number), called peer and caller name/number when known. The button number is read from the intercom event; only button 1 has been verified on real hardware. Older firmware may not send it, so an unknown `button` is omitted without changing ring detection. HomeKit automatically links it to the camera on the same device
 - **`2n_intercom.answer_call`** and **`2n_intercom.hangup_call`** services that target a config entry and (optionally) a specific session id, with `reason` selector (`normal`/`rejected`/`busy`)

@@ -237,6 +237,7 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
     """Coordinator to manage data updates from 2N Intercom."""
 
     _RING_STATES = {"ringing", "alerting", "ring"}
+    _ANSWERED_CALL_STATES = {"active", "connected"}
     _TERMINAL_CALL_STATES = {
         "idle", "terminated", "ended", "finished", "closed",
         "hangup", "hungup", "disconnected",
@@ -302,6 +303,7 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
         self._last_called_peer: str | None = None
         self._called_peers: dict[str | None, set[str]] = {}
         self._session_buttons: dict[str, int] = {}
+        self._rung_sessions: set[str] = set()
         self._last_ring_button: int | None = None
         self._peer_session_id: str | None = None
         self._last_call_state_value: str = "idle"
@@ -1149,7 +1151,7 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
             if self._last_called_peer is not None:
                 peers.add(self._last_called_peer)
 
-        active_states = self._RING_STATES | {"active", "connected"}
+        active_states = self._RING_STATES | self._ANSWERED_CALL_STATES
 
         if session_id is not None and state in active_states:
             self._active_session_id = session_id
@@ -1162,17 +1164,28 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
             self._ring_filter_peer is None
             or self._ring_filter_peer in peers
         )
-        if event_name == "CallStateChanged":
-            is_ringing = state in self._RING_STATES and direction == "outgoing"
+        if direction == "incoming" or originator == "incoming":
+            ring_candidate = False
+        elif event_name == "CallStateChanged":
+            ring_candidate = direction == "outgoing"
         else:
-            is_ringing = (
-                state in self._RING_STATES
-                and bool(originator)
-                and originator != "incoming"
-            )
+            ring_candidate = bool(originator)
+        # An immediately answered call can skip ringing (e.g. Helios IP Vario).
+        answered_without_ringing = (
+            ring_candidate
+            and state in self._ANSWERED_CALL_STATES
+            and peer_session_id is not None
+            and peer_session_id not in self._rung_sessions
+        )
+        is_ringing = (
+            ring_candidate and state in self._RING_STATES
+        ) or answered_without_ringing
+        decision = "filtered by peer" if is_ringing and not ring_allowed else "not a ring"
         if is_ringing and ring_allowed:
             # CallStateChanged and CallSessionStateChanged both report one
             # ring; count it and capture the snapshot only on the first.
+            if peer_session_id is not None:
+                self._rung_sessions.add(peer_session_id)
             new_ring = not self._ring_detected
             if new_ring:
                 self._last_ring_button = (
@@ -1183,15 +1196,17 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
                 if self._ring_snapshot_enabled and self.camera_present is not False:
                     self.hass.async_create_task(self._async_capture_ring_snapshot())
             self._ring_detected = True
-            self._last_ring_time = dt_util.utcnow()
-            if new_ring:
-                self._fire_bus_event(
-                    BUS_EVENT_RING, self._last_ring_time, self.ring_event_attributes()
+            if new_ring or not answered_without_ringing:
+                self._last_ring_time = dt_util.utcnow()
+                if new_ring:
+                    self._fire_bus_event(
+                        BUS_EVENT_RING, self._last_ring_time, self.ring_event_attributes()
+                    )
+                self._ring_pulse_until = (
+                    self._last_ring_time
+                    + timedelta(seconds=DOORBELL_PULSE_DURATION)
                 )
-            self._ring_pulse_until = (
-                self._last_ring_time
-                + timedelta(seconds=DOORBELL_PULSE_DURATION)
-            )
+                decision = "rang (answered without ringing)" if answered_without_ringing else "rang"
         elif state not in self._RING_STATES:
             # A press can ring before the call's initialized/connecting events.
             if (
@@ -1203,9 +1218,6 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
 
         self._last_call_state_value = state
 
-        decision = "not a ring"
-        if is_ringing:
-            decision = "rang" if ring_allowed else "filtered by peer"
         _LOGGER.debug(
             "Call event %s state=%r direction=%r originator=%r "
             "session=%r button=%r peers=%s filter=%s decision=%s",
@@ -1222,6 +1234,7 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
             self._called_peers.pop(peer_session_id, None)
             if peer_session_id is not None:
                 self._session_buttons.pop(peer_session_id, None)
+                self._rung_sessions.discard(peer_session_id)
             if self._peer_session_id == peer_session_id:
                 self._peer_session_id = None
 
