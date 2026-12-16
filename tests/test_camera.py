@@ -405,6 +405,10 @@ class CameraTwoWayAudioTests(unittest.IsolatedAsyncioTestCase):
         "rtsp://intercom.local:554"
         "/onvif/media?transport=unicast&profile=profile_h264_hq"
     )
+    ONVIF_URL_FW2 = (
+        "rtsp://intercom.local:554"
+        "/onvif/media?transport=unicast&profile=2FF07D44-8FF7-4983-99CB-31AF589BFB3A"
+    )
     CLASSIC_URL = "rtsp://intercom.local:554/h264_stream"
     PASSWORD = "p@ss/word:1"
 
@@ -432,7 +436,9 @@ class CameraTwoWayAudioTests(unittest.IsolatedAsyncioTestCase):
             track=object() if probe_url else None,
             error=None if probe_url else "no backchannel",
         )
-        probe = types.SimpleNamespace(async_result=AsyncMock(return_value=result))
+        probe = types.SimpleNamespace(
+            async_result=AsyncMock(return_value=result), result=result
+        )
 
         async def async_get_snapshot(width=None, height=None):
             return b""
@@ -492,6 +498,21 @@ class CameraTwoWayAudioTests(unittest.IsolatedAsyncioTestCase):
         )
         # The camera asks the coordinator's shared probe, exactly once.
         coordinator.backchannel_probe.async_result.assert_awaited_once()
+
+    async def test_firmware_2_profile_url_is_streamed(self) -> None:
+        """The stream source is the URL the probe found, not a fixed one."""
+        coordinator = self._coordinator(
+            self._transport(), probe_url=self.ONVIF_URL_FW2
+        )
+        camera, source = await self._setup(
+            coordinator, {"camera_two_way_audio": True}
+        )
+        self.assertEqual(
+            source,
+            "rtsp://rtsp%20user:p%40ss%2Fword%3A1@intercom.local:554"
+            "/onvif/media?transport=unicast&profile=2FF07D44-8FF7-4983-99CB-31AF589BFB3A",
+        )
+        self.assertTrue(camera.extra_state_attributes["two_way_audio"])
 
     async def test_everything_else_keeps_the_previous_behaviour(self) -> None:
         on = {"camera_two_way_audio": True}

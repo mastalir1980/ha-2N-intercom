@@ -119,7 +119,7 @@ async def async_two_way_audio_available(
         _LOGGER.debug("Two-way audio not offered: the live view is not RTSP")
         return False
     probe = await coordinator.backchannel_probe.async_result()
-    if probe.url is None or probe.url != coordinator.api.get_rtsp_onvif_url():
+    if probe.url not in coordinator.api.get_rtsp_onvif_urls():
         _LOGGER.debug(
             "Two-way audio not offered: no audio backchannel on the ONVIF "
             "media URL (%s)",
@@ -297,9 +297,11 @@ class TwoNIntercomCamera(
         if transport_info.selected_mode != LIVE_VIEW_MODE_RTSP:
             return None
         if self._two_way_audio and _transport_has_live_view(transport_info):
-            onvif_url: str | None = (
-                self.coordinator.api.get_rtsp_onvif_url_with_credentials()
-            )
-            if onvif_url is not None:
-                return onvif_url
+            probe = self.coordinator.backchannel_probe.result
+            if probe is not None and probe.url is not None:
+                onvif_url: str | None = self.coordinator.api.add_rtsp_credentials(
+                    probe.url
+                )
+                if onvif_url is not None:
+                    return onvif_url
         return get_stream_source_for_transport(self.coordinator.api, transport_info)

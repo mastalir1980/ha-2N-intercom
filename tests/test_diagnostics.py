@@ -277,7 +277,7 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
                 }
                 entry.runtime_data = coordinator_module.TwoNIntercomRuntimeData(
                     coordinator=coordinator,
-                    api=types.SimpleNamespace(),
+                    api=types.SimpleNamespace(device_success_counts={}),
                     loaded_platforms=["camera"],
                 )
                 result = await diag_module.async_get_config_entry_diagnostics(

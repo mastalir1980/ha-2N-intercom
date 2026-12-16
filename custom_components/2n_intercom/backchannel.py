@@ -537,10 +537,12 @@ class RtspBackchannelClient:
     @staticmethod
     def _status_error(method: str, response: _Response) -> BackchannelError:
         # 551 Option not supported: the device does not know the backchannel
-        # Require tag. 404/461: no such stream / transport for it.
+        # Require tag. 404/461: no such stream / transport for it. Firmware
+        # 2.x answers DESCRIBE with 400 for an ONVIF profile it does not have.
         reason = (
             REASON_UNSUPPORTED
             if response.status in (404, 415, 461, 551)
+            or (method == "DESCRIBE" and response.status == 400)
             else REASON_CONNECTION
         )
         return BackchannelError(

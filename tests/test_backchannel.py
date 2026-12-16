@@ -306,6 +306,17 @@ class BackchannelProbeTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(server.password, first.url)
         self.assertNotIn(server.password, "\n".join(logs.output))
 
+    async def test_unknown_profile_400_moves_on_to_the_next_url(self) -> None:
+        """Firmware 2.x answers 400 for a profile name it does not have."""
+        async with FakeRtspServer(describe_status=400) as server:
+            result = await self.module.BackchannelProbe(
+                self._api(server)
+            ).async_result()
+        self.assertEqual(result.error.reason, self.module.REASON_UNSUPPORTED)
+        self.assertEqual(
+            {uri for _, uri, _ in server.requests}, {server.onvif_url, server.url}
+        )
+
     async def test_unsupported_on_every_url_is_cached_as_an_error(self) -> None:
         async with FakeRtspServer(sdp=SDP_WITHOUT_BACKCHANNEL) as server:
             probe = self.module.BackchannelProbe(self._api(server))
