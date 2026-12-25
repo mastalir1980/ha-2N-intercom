@@ -61,6 +61,7 @@ from .web import device_web_url
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC, DeviceInfo
+    from .door_settings import DoorSettings
     from .event_pictures import EventPictureStore
 
 # ConfigEntryAuthFailed lives in homeassistant.exceptions but the test stubs
@@ -332,6 +333,8 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
         self._ring_snapshot: bytes | None = None
         self._ring_snapshot_time: datetime | None = None
         self.picture_store = picture_store
+        # Set during entry setup; None in between.
+        self.door_settings: DoorSettings | None = None
         # Optional ring on a physical call-button press (KeyPressed)
         self._ring_on_keypress = ring_on_keypress
         self._keypress_clear_handle: asyncio.TimerHandle | None = None
@@ -667,6 +670,8 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
             "_io_caps", "async_get_io_caps", "io caps",
         )
         await self._async_refresh_log_caps()
+        if self.door_settings is not None:
+            self.door_settings.schedule_refresh()
         if (
             self._log_subscription_id is not None
             and tuple(self._build_log_event_list()) != self._subscribed_log_events

@@ -33,6 +33,8 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 API_TIMEOUT = 10
+# The full configuration can exceed 1 MB when custom sounds are stored in it.
+CONFIG_TIMEOUT = 60
 RTSP_PATH = "h264_stream"
 CAMERA_CAPS_PATH = "/api/camera/caps"
 CAMERA_SNAPSHOT_PATH = "/api/camera/snapshot"
@@ -45,6 +47,7 @@ IO_CTRL_PATH = "/api/io/ctrl"
 LOG_CAPS_PATH = "/api/log/caps"
 LOG_PULL_PATH = "/api/log/pull"
 GRANT_ACCESS_PATH = "/api/accesspoint/grantaccess"
+CONFIG_PATH = "/api/config"
 RTSP_PROBE_TIMEOUT = 3
 
 _RESOLUTION_RE = re.compile(r"^\s*(\d+)\s*x\s*(\d+)\s*$")
@@ -781,6 +784,7 @@ class TwoNIntercomAPI:
         params: dict[str, Any] | None = None,
         json_data: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
+        data: bytes | None = None,
     ) -> AsyncIterator[aiohttp.ClientResponse]:
         """Send a request using Digest auth middleware with Basic fallback."""
         if self._log_session_factory is not None and path.startswith("/api/log/"):
@@ -797,6 +801,8 @@ class TwoNIntercomAPI:
             request_kwargs["json"] = json_data
         if headers is not None:
             request_kwargs["headers"] = headers
+        if data is not None:
+            request_kwargs["data"] = data
 
         async with session.request(method, url, **request_kwargs) as response:
             challenge = response.headers.get("WWW-Authenticate", "")
@@ -2021,6 +2027,62 @@ class TwoNIntercomAPI:
         )
         self._camera_transport_resolved = resolved
         return self._camera_transport_info
+
+    async def async_get_config(self) -> bytes:
+        """Return the full device configuration as XML.
+
+        It contains password hashes and the licence: never log or store it.
+        """
+        try:
+            async with async_timeout.timeout(CONFIG_TIMEOUT):
+                async with self._async_request("GET", CONFIG_PATH) as response:
+                    if response.status == 401:
+                        raise TwoNAuthenticationError("Configuration read refused")
+                    response.raise_for_status()
+                    document: bytes = await response.read()
+        except asyncio.TimeoutError as err:
+            raise TwoNConnectionError("Timeout reading the configuration") from err
+        except aiohttp.ClientError as err:
+            raise TwoNConnectionError(f"Connection error: {err}") from err
+        if document.lstrip()[:1] == b"{":
+            # Refusals are JSON with HTTP 200.
+            raise TwoNAPIError("The device refused to return its configuration")
+        return document
+
+    async def async_put_config(self, document: bytes) -> None:
+        """Upload a configuration document; elements it leaves out are kept."""
+        boundary = secrets.token_hex(16)
+        # Plain bytes, not FormData: the body must survive a Digest retry.
+        body = (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="blob-cfg"; filename="config.xml"\r\n'
+            "Content-Type: text/xml\r\n\r\n"
+        ).encode() + document + f"\r\n--{boundary}--\r\n".encode()
+        try:
+            async with async_timeout.timeout(CONFIG_TIMEOUT):
+                async with self._async_request(
+                    "PUT",
+                    CONFIG_PATH,
+                    headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+                    data=body,
+                ) as response:
+                    if response.status == 401:
+                        raise TwoNAuthenticationError("Configuration write refused")
+                    response.raise_for_status()
+                    data = await response.json(content_type=None)
+        except asyncio.TimeoutError as err:
+            raise TwoNConnectionError("Timeout writing the configuration") from err
+        except aiohttp.ClientError as err:
+            raise TwoNConnectionError(f"Connection error: {err}") from err
+        except ValueError as err:
+            raise TwoNAPIError("Unexpected answer to the configuration write") from err
+        if not isinstance(data, dict) or not data.get("success", False):
+            error = parse_device_error(data)
+            if error is not None:
+                log_device_error(
+                    logging.WARNING, "configuration write", CONFIG_PATH, None, error
+                )
+            raise TwoNAPIError("The device refused the configuration write")
 
     async def async_io_control(self, port: str, on: bool) -> bool:
         """Set a physical IO output without logical-switch timing."""

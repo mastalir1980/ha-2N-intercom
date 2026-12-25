@@ -324,6 +324,9 @@
     },
     "grant_access_failed": {
       "message": "Grant access on access point {access_point} failed: {error}"
+    },
+    "door_setting_failed": {
+      "message": "Failed to save the setting on the intercom. Check that the API account has the system control privilege."
     }
   },
   "services": {

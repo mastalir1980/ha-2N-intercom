@@ -320,6 +320,9 @@
     },
     "grant_access_failed": {
       "message": "Zutrittsfreigabe am Zugangspunkt {access_point} fehlgeschlagen: {error}"
+    },
+    "door_setting_failed": {
+      "message": "Die Einstellung konnte nicht auf der Gegensprechanlage gespeichert werden. Prüfen Sie, ob das API-Konto die Berechtigung zur Systemsteuerung hat."
     }
   },
   "services": {

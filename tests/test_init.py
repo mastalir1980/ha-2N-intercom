@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from _stubs import (
     API_PATH,
     CONST_PATH,
+    DOOR_SETTINGS_PATH,
     COORDINATOR_PATH,
     INIT_PATH,
     ensure_package,
@@ -91,6 +92,13 @@ def _install_homeassistant_stubs() -> None:
                 raise ConfigEntryNotReady() from err
             return self.data
 
+        def async_add_listener(self, update_callback, context=None):
+            del update_callback, context
+            return lambda: None
+
+        def async_update_listeners(self) -> None:
+            return None
+
     class UpdateFailed(Exception):
         pass
 
@@ -150,6 +158,8 @@ def load_init_module():
     ensure_package("custom_components.2n_intercom")
     load_module("custom_components.2n_intercom.const", CONST_PATH)
     load_module("custom_components.2n_intercom.api", API_PATH)
+    # Reloaded with api.py so both use the same exception classes.
+    load_module("custom_components.2n_intercom.door_settings", DOOR_SETTINGS_PATH)
     load_module("custom_components.2n_intercom.coordinator", COORDINATOR_PATH)
     return load_module("custom_components.2n_intercom.__init__", INIT_PATH)
 
@@ -269,6 +279,9 @@ class FakeAPI:
 
     async def async_get_system_info(self):
         return {"model": "2N"}
+
+    async def async_get_config(self):
+        return b'<DeviceDatabase Version="35"/>'
 
     async def async_get_call_status(self):
         return self._call_status
@@ -839,7 +852,7 @@ class IntegrationSetupTests(unittest.IsolatedAsyncioTestCase):
             [
                 (
                     entry.entry_id,
-                    ("camera", "image", "binary_sensor", "event", "switch", "sensor", "update"),
+                    ("camera", "image", "binary_sensor", "event", "switch", "sensor", "update", "number"),
                 )
             ],
         )

@@ -68,6 +68,7 @@ from .coordinator import (
     async_delete_api_privilege_issues,
     async_delete_basic_auth_issue,
 )
+from .door_settings import DoorSettings
 from .event_pictures import EventPictureStore, resolve_media_root
 
 if TYPE_CHECKING:
@@ -125,6 +126,7 @@ def _get_platforms(
 
     platforms.append("sensor")
     platforms.append("update")
+    platforms.append("number")
 
     return platforms
 
@@ -668,12 +670,21 @@ async def async_setup_entry(
         registry.async_remove(legacy_doorbell)
         _LOGGER.info("Removed legacy doorbell binary sensor %s", legacy_doorbell)
 
+    door_settings = DoorSettings(hass, entry, coordinator)
+    coordinator.door_settings = door_settings
+
     platforms = _get_platforms(entry, camera_present)
     await hass.config_entries.async_forward_entry_setups(entry, platforms)
     # Remember exactly which platforms were forwarded so unload tears down the
     # same set even if the user later changes options that would shift
     # _get_platforms() output (e.g. adding gate-type relays adds cover).
     entry.runtime_data.loaded_platforms = list(platforms)
+
+    # In the background: a slow or refused read must not hold up the setup.
+    door_settings.schedule_refresh(0)
+    entry.async_on_unload(
+        coordinator.async_add_listener(door_settings.retry_if_unread)
+    )
 
     return True
 

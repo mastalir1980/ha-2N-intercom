@@ -320,6 +320,9 @@
     },
     "grant_access_failed": {
       "message": "Udělení přístupu na přístupovém bodu {access_point} selhalo: {error}"
+    },
+    "door_setting_failed": {
+      "message": "Nastavení se nepodařilo uložit do interkomu. Zkontrolujte, zda má API účet oprávnění k ovládání systému."
     }
   },
   "services": {
