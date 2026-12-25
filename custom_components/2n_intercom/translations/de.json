@@ -264,6 +264,20 @@
       "last_ring": {
         "name": "Letztes Klingeln"
       }
+    },
+    "number": {
+      "backlight_day": {
+        "name": "Tastenbeleuchtung (Tag)"
+      },
+      "backlight_night": {
+        "name": "Tastenbeleuchtung (Nacht)"
+      },
+      "signal_led_day": {
+        "name": "Status-LEDs (Tag)"
+      },
+      "signal_led_night": {
+        "name": "Status-LEDs (Nacht)"
+      }
     }
   },
   "exceptions": {

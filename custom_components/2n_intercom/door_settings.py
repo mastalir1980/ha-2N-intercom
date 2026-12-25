@@ -51,6 +51,14 @@ class DoorSetting:
 
 
 DOOR_SETTINGS: tuple[DoorSetting, ...] = (
+    DoorSetting("backlight_day", "Backlight/BkDayBrightness", maximum=100, unit="%"),
+    DoorSetting(
+        "backlight_night", "Backlight/BkNightBrightness", maximum=100, unit="%"
+    ),
+    DoorSetting("signal_led_day", "Backlight/SigDayBrightness", maximum=100, unit="%"),
+    DoorSetting(
+        "signal_led_night", "Backlight/SigNightBrightness", maximum=100, unit="%"
+    ),
 )
 
 
