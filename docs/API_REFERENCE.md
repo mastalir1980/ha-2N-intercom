@@ -342,7 +342,7 @@ Zařízení má vlastní plánovač aktualizací. Konfigurace (cesty z UI a ze z
 - S volbou `camera_two_way_audio` (options flow, krok Camera, výchozí vypnuto)
   se zdroj přepne na ONVIF media URL
   `rtsp://<user>:<pass>@<host>:<rtsp_port>/onvif/media?transport=unicast&profile=profile_h264_hq`
-  (`get_rtsp_onvif_url_with_credentials`, údaje URL-enkódované) a kamera
+  (URL, kterou našla sonda, přes `add_rtsp_credentials`, údaje URL-enkódované) a kamera
   deklaruje `CameraEntityCapabilities(two_way_audio=True)`. Důvod: HA posílá
   zvuk z mikrofonu zpětným kanálem zdroje streamu a klasické cesty ho odmítají
   (`551`, viz níže).
@@ -352,8 +352,9 @@ Zařízení má vlastní plánovač aktualizací. Konfigurace (cesty z UI a ze z
   našla track právě na ONVIF media URL. Jinak se nic nemění.
 - Stav je vidět v atributu kamery `two_way_audio` a v diagnostice
   (`audio_backchannel`: URL bez přihlašovacích údajů, kodek, důvod chyby).
-- **Neověřeno na zařízení:** zda go2rtc zpětný kanál s touto URL vyjedná, zda
-  je obraz na ONVIF URL stejný jako na `/h264_stream`, souběh s reproduktorem.
+- **Ověřeno na fw 2.43 (dvě zařízení):** go2rtc 1.10.0 na ONVIF URL vyjedná
+  obraz, zvuk z interkomu i zpětný kanál. **Neověřeno:** go2rtc 1.10.0 na
+  fw 3.x, zda je obraz stejný jako na `/h264_stream`, souběh s reproduktorem.
 
 ### RTSP audio backchannel (reproduktor)
 
@@ -372,9 +373,10 @@ kanálem RTSP serveru podle ONVIF Streaming Specification, kapitola
   (RTP po TCP, interleaved), `PLAY` i `TEARDOWN` vrátily `200` a zařízení
   přijalo 2 s PCMU. V ONVIF profilu nebylo potřeba nic nastavovat.
   Integrace proto zkouší nejdřív ONVIF URL a `/h264_stream` až jako zálohu
-  (`get_rtsp_backchannel_endpoint`). Název profilu `profile_h264_hq` je
-  napevno; na jiných modelech a na fw 2.x neověřeno (na jednom zařízení
-  s fw 2.43 vrací `/h264_stream` také `551`, ONVIF URL tam nikdo nezkoušel).
+  (`get_rtsp_backchannel_endpoint`). Názvy profilů jsou
+  napevno. **Fw 2.43 (ověřeno na dvou zařízeních):** profily se jmenují podle
+  UUID, `profile_h264_hq` vrací na `DESCRIBE` `400`; zpětný kanál nabízí
+  `profile=2FF07D44-8FF7-4983-99CB-31AF589BFB3A` (PROFILE2, H264).
 - `DESCRIBE` → SDP; zpětný kanál je sekce `m=audio` s atributem `a=sendonly`.
   Klient bere první payload type s kodekem **PCMU nebo PCMA / 8000 Hz**
   (statické PT 0 a 8, nebo dynamické přes `a=rtpmap`). `a=control` se
