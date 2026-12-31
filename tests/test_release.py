@@ -35,11 +35,47 @@ class ReleaseDocumentationTests(unittest.TestCase):
         self.assertEqual(self.manifest["version"], version)
         self.assertEqual(date.fromisoformat(released_on).isoformat(), released_on)
 
+    def test_v161_documents_fixes_and_docs(self) -> None:
+        version, _, release = self.releases[0]
+        self.assertEqual(version, "1.6.1")
+        self.assertEqual(re.findall(r"^### (.+)$", release, flags=re.MULTILINE),
+                         ["Fixes", "Docs"])
+        fixes, docs = release.split("### Docs\n", 1)
+        github = "https://github.com/mastalir1980/ha-2N-intercom"
+        for detail in (
+            "without telephony", "2N Access Unit", "v1.5.2", "v1.6.0",
+            "Relays and inputs/outputs work again", "does not create SIP registration or call state sensors",
+            "`answer_call` and `hangup_call` report that the device has no telephony",
+            f"[#145]({github}/issues/145)",
+            "button press", "without a ringing phase", "rings the doorbell once",
+            "2N Helios IP Vario", "SaschaDe", "first patch",
+            f"[#147]({github}/issues/147)", f"[#148]({github}/pull/148)",
+            "HTTP 401 with correct credentials no longer makes entities unavailable",
+            "retries the request once", "separate session for the event log",
+            "Incorrect credentials still trigger reauthentication",
+            f"[#149]({github}/issues/149)",
+        ):
+            with self.subTest(fix=detail):
+                self.assertIn(detail, fixes)
+        self.assertNotIn("two-way audio", fixes.lower())
+        for detail in (
+            "documentation and issue links now point to this repository",
+            "Doorbells & intercoms", "Local network",
+            "[Marketplace installation steps](README.md#marketplace-home-assistant-202611)",
+            "[two-way audio via SIP](README.md#two-way-audio-via-sip-optional)",
+            "separately from this integration",
+            "camera stream still does not support two-way audio",
+            "[Control4 door station notes](README.md#control4-door-stations-rebranded-2n)",
+            "reported DS2 and DS2 Mini firmware", "DS3 as untested",
+            "DS2 has no firmware update entity",
+        ):
+            with self.subTest(doc=detail):
+                self.assertIn(detail, docs)
+
     def test_v160_documents_features_fixes_and_docs(self) -> None:
-        self.assertEqual(self.manifest["version"], "1.6.0")
-        self.assertEqual([version for version, _, _ in self.releases[:4]],
+        self.assertEqual([version for version, _, _ in self.releases[1:5]],
                          ["1.6.0", "1.5.2", "1.5.1", "1.5.0"])
-        release = self.releases[0][2]
+        release = self.releases[1][2]
         for detail in (
             "### Features", "### Fixes", "### Docs",
             "2n_intercom_event", "recorder.exclude.event_types",
@@ -68,9 +104,9 @@ class ReleaseDocumentationTests(unittest.TestCase):
                     self.assertIn(option, text)
 
     def test_v152_documents_camera_and_refused_call_fixes(self) -> None:
-        self.assertEqual([version for version, _, _ in self.releases[1:4]],
+        self.assertEqual([version for version, _, _ in self.releases[2:5]],
                          ["1.5.2", "1.5.1", "1.5.0"])
-        release = self.releases[1][2]
+        release = self.releases[2][2]
         self.assertNotIn("### Features", release)
         for detail in (
             "### Fixes", "without a camera", "2N IP Uni", "last-ring image",
@@ -83,9 +119,9 @@ class ReleaseDocumentationTests(unittest.TestCase):
             self.assertIn("lacks the … privilege", self.docs[name])
 
     def test_v151_documents_log_subscription_fix(self) -> None:
-        self.assertEqual([version for version, _, _ in self.releases[2:4]],
+        self.assertEqual([version for version, _, _ in self.releases[3:5]],
                          ["1.5.1", "1.5.0"])
-        release = self.releases[2][2]
+        release = self.releases[3][2]
         for detail in (
             "### Fixes", "log subscriptions", "2N IP Uni",
             "Unsupported events", "doorbell ring detection", "#105",
