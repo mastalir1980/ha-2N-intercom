@@ -41,22 +41,22 @@ rules:
   discovery-update-info:
     status: done
     comment: |
-      async_step_ssdp cross-references the device's normalized MAC (from
-      SSDP's serialNumber field) against each configured entry's stored
-      mac_address. On a match, if the host has changed, the entry is
-      updated in place and reloaded — no user action needed when a 2N
-      device's IP changes. An INFO log records the old and new hosts.
-      Entries created before this existed have
-      mac_address backfilled from /api/system/info on next setup.
+      SSDP serialNumber (older firmware) and mDNS TXT sn (2N OS 4.0) are
+      matched against each entry's stored mac_address. Home Assistant must
+      receive multicast from the device's network. On an address change,
+      the device identity is verified using /api/system/info at the new
+      address before updating the entry and requesting one reload. An INFO
+      log records the old and new hosts. Older entries backfill mac_address
+      from /api/system/info on next setup.
   discovery:
     status: done
     comment: |
-      2N devices advertise themselves over SSDP (manufacturer "2N, part of
-      Axis group" — see manifest.json's ssdp matcher) with a description.xml
-      exposing serialNumber/UDN (MAC-based), presentationURL, and
-      friendlyName. async_step_ssdp in config_flow.py handles discovery,
-      including Control4-rebranded units (DS2/DS2 Mini), which advertise
-      under the same manufacturer with a Control4-branded friendlyName.
+      Older firmware (including Control4 DS2 / DS2 Mini) uses SSDP with
+      manufacturer "2N, part of Axis group". 2N OS 4.0 replaces SSDP with
+      mDNS (Zeroconf): the manifest matches _vapix-http._tcp.local. and
+      _vapix-https._tcp.local. only when TXT sn starts with 7c1eb3. A device
+      with a different MAC prefix on 2N OS 4.0 can be set up manually.
+      Home Assistant must receive multicast from the device's network.
   docs-data-update: done
   docs-examples: done
   docs-known-limitations: done

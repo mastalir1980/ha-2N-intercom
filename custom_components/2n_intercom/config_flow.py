@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from string import hexdigits
 from typing import Any
 import logging
 import json
@@ -22,6 +23,7 @@ from homeassistant.helpers.service_info.ssdp import (
     ATTR_UPNP_SERIAL,
     SsdpServiceInfo,
 )
+from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 import homeassistant.helpers.config_validation as cv
 
 from .api import (
@@ -97,7 +99,7 @@ from .coordinator import TwoNIntercomRuntimeData
 from .event_pictures import is_writable, resolve_media_root
 
 _LOGGER = logging.getLogger(__name__)
-_SSDP_WARNED_HOSTS = f"{DOMAIN}_ssdp_warned_hosts"
+_DISCOVERY_WARNED_HOSTS = f"{DOMAIN}_discovery_warned_hosts"
 
 
 def _all_calls_label(language: str) -> str:
@@ -119,9 +121,9 @@ def _normalize_mac(mac: str) -> str:
     """Return *mac* as bare uppercase hex, stripping any `:`/`-` separators.
 
     2N's own ``/api/system/info`` reports it as e.g. ``7c-1e-b3-00-00-00``
-    while SSDP's ``serialNumber``/``UDN`` fields report the same address as
-    ``7C1EB3000000`` — normalizing both to the same form is what lets SSDP
-    discovery recognize an already-configured device regardless of IP.
+    while SSDP's ``serialNumber``/``UDN`` and mDNS's ``sn`` report that
+    address as ``7C1EB3000000``. Normalizing these lets discovery recognize
+    an already-configured device regardless of IP.
     """
     return mac.replace(":", "").replace("-", "").strip().upper()
 
@@ -358,7 +360,7 @@ class TwoNIntercomConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type:
                     # Store the MAC independently of serial_number — on
                     # Control4-rebranded units serialNumber is a Control4
                     # part number, not the MAC, so it can't double as the
-                    # cross-reference SSDP discovery needs to recognize an
+                    # cross-reference discovery needs to recognize an
                     # already-configured device regardless of serial scheme.
                     mac_addr = sys_info.get("macAddr")
                     if mac_addr:
@@ -416,7 +418,7 @@ class TwoNIntercomConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type:
             last_step=False,
         )
 
-    async def _async_verify_ssdp_host(
+    async def _async_verify_discovered_host(
         self, entry: config_entries.ConfigEntry, host: str
     ) -> bool:
         """Confirm a candidate address against the saved device identity."""
@@ -492,22 +494,49 @@ class TwoNIntercomConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type:
         if not host:
             return self.async_abort(reason="no_host")
 
+        friendly_name = upnp.get(ATTR_UPNP_FRIENDLY_NAME)
+        return await self._async_handle_discovery(
+            mac, host, str(friendly_name) if friendly_name else None, source="SSDP"
+        )
+
+    async def async_step_zeroconf(
+        self, discovery_info: ZeroconfServiceInfo
+    ) -> ConfigFlowResult:
+        """Handle a 2N device discovered via mDNS."""
+        sn = discovery_info.properties.get("sn")
+        if (
+            not isinstance(sn, str)
+            or len(sn) != 12
+            or any(char not in hexdigits for char in sn)
+        ):
+            return self.async_abort(reason="no_mac")
+
+        name = discovery_info.name.removesuffix(f".{discovery_info.type}")
+        return await self._async_handle_discovery(
+            sn.upper(), discovery_info.host, name, source="mDNS"
+        )
+
+    async def _async_handle_discovery(
+        self, mac: str, host: str, name: str | None, *, source: str
+    ) -> ConfigFlowResult:
+        """Handle a discovery announcement with a normalized MAC and host."""
         # Already configured under the old host — update it in place rather
         # than offering a second setup flow for the same physical device.
         for entry in self._async_current_entries(include_ignore=False):
             if _normalize_mac(str(entry.data.get(CONF_MAC, ""))) == mac:
                 old_host = entry.data.get(CONF_HOST)
                 if old_host != host:
-                    if not await self._async_verify_ssdp_host(entry, host):
+                    if not await self._async_verify_discovered_host(entry, host):
                         warned_hosts: dict[str, set[str]] = self.hass.data.setdefault(
-                            _SSDP_WARNED_HOSTS, {}
+                            _DISCOVERY_WARNED_HOSTS, {}
                         )
                         entry_hosts = warned_hosts.setdefault(entry.entry_id, set())
                         if host not in entry_hosts:
                             entry_hosts.add(host)
                             _LOGGER.warning(
-                                "Ignoring SSDP address change for 2N intercom %s "
+                                "Ignoring %s address change for 2N intercom %s "
                                 "to %s: device identity could not be verified",
+                                source,
                                 entry.title,
                                 host,
                             )
@@ -518,10 +547,11 @@ class TwoNIntercomConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type:
                     if old_host == host:
                         return self.async_abort(reason="already_configured")
                     _LOGGER.info(
-                        "2N intercom %s moved from %s to %s (SSDP); updating the entry",
+                        "2N intercom %s moved from %s to %s (%s); updating the entry",
                         entry.title,
                         old_host,
                         host,
+                        source,
                     )
                     self.hass.config_entries.async_update_entry(
                         entry, data={**entry.data, CONF_HOST: host}
@@ -529,17 +559,15 @@ class TwoNIntercomConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type:
                     self.hass.config_entries.async_schedule_reload(entry.entry_id)
                 return self.async_abort(reason="already_configured")
 
-        # Collapses duplicate in-progress flows if the device announces
-        # itself more than once (e.g. on multiple network interfaces).
+        # Collapse in-progress flows across service types and discovery sources.
         await self.async_set_unique_id(mac)
         self._abort_if_unique_id_configured()
 
         self._discovered_host = host
-        friendly_name = upnp.get(ATTR_UPNP_FRIENDLY_NAME)
-        if friendly_name:
-            self._discovered_name = str(friendly_name)
+        if name:
+            self._discovered_name = name
         self.context["title_placeholders"] = {
-            "name": str(friendly_name) if friendly_name else "2N Intercom",
+            "name": name or "2N Intercom",
             "host": host,
         }
 
