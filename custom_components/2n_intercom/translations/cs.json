@@ -264,6 +264,20 @@
       "last_ring": {
         "name": "Poslední zazvonění"
       }
+    },
+    "number": {
+      "backlight_day": {
+        "name": "Podsvícení tlačítek (den)"
+      },
+      "backlight_night": {
+        "name": "Podsvícení tlačítek (noc)"
+      },
+      "signal_led_day": {
+        "name": "Stavové LED (den)"
+      },
+      "signal_led_night": {
+        "name": "Stavové LED (noc)"
+      }
     }
   },
   "exceptions": {
@@ -320,6 +334,9 @@
     },
     "grant_access_failed": {
       "message": "Udělení přístupu na přístupovém bodu {access_point} selhalo: {error}"
+    },
+    "door_setting_failed": {
+      "message": "Nastavení se nepodařilo uložit do interkomu. Zkontrolujte, zda má API účet oprávnění k ovládání systému."
     }
   },
   "services": {

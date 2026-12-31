@@ -264,6 +264,20 @@
       "last_ring": {
         "name": "Letztes Klingeln"
       }
+    },
+    "number": {
+      "backlight_day": {
+        "name": "Tastenbeleuchtung (Tag)"
+      },
+      "backlight_night": {
+        "name": "Tastenbeleuchtung (Nacht)"
+      },
+      "signal_led_day": {
+        "name": "Status-LEDs (Tag)"
+      },
+      "signal_led_night": {
+        "name": "Status-LEDs (Nacht)"
+      }
     }
   },
   "exceptions": {
@@ -320,6 +334,9 @@
     },
     "grant_access_failed": {
       "message": "Zutrittsfreigabe am Zugangspunkt {access_point} fehlgeschlagen: {error}"
+    },
+    "door_setting_failed": {
+      "message": "Die Einstellung konnte nicht auf der Gegensprechanlage gespeichert werden. Prüfen Sie, ob das API-Konto die Berechtigung zur Systemsteuerung hat."
     }
   },
   "services": {

@@ -60,6 +60,20 @@
       "last_ring": {
         "default": "mdi:doorbell-video"
       }
+    },
+    "number": {
+      "backlight_day": {
+        "default": "mdi:brightness-7"
+      },
+      "backlight_night": {
+        "default": "mdi:brightness-4"
+      },
+      "signal_led_day": {
+        "default": "mdi:led-on"
+      },
+      "signal_led_night": {
+        "default": "mdi:led-outline"
+      }
     }
   },
   "services": {

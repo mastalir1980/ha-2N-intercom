@@ -52,6 +52,8 @@ EVENT_PATH = INTEGRATION_DIR / "event.py"
 DIAGNOSTICS_PATH = INTEGRATION_DIR / "diagnostics.py"
 UPDATE_PATH = INTEGRATION_DIR / "update.py"
 FIRMWARE_PATH = INTEGRATION_DIR / "firmware.py"
+DOOR_SETTINGS_PATH = INTEGRATION_DIR / "door_settings.py"
+NUMBER_PATH = INTEGRATION_DIR / "number.py"
 
 
 def ensure_package(name: str) -> types.ModuleType:
@@ -115,6 +117,9 @@ def install_api_stubs() -> None:
 
         def detach(self) -> None:
             self.connector = None
+
+        def request(self, *args, **kwargs):
+            raise ClientError("no network in unit tests")
 
     class ClientResponse:
         status = 200
