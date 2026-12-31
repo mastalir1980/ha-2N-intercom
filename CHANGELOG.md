@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.6.1 - 2026-12-31
+
+### Fixes
+
+- Devices without telephony, such as the 2N Access Unit, load again. Their entities were unavailable starting in v1.5.2, and setup failed in v1.6.0. Relays and inputs/outputs work again. The integration does not create SIP registration or call state sensors on these devices, and `answer_call` and `hangup_call` report that the device has no telephony ([#145](https://github.com/mastalir1980/ha-2N-intercom/issues/145)).
+- A call started by a button press that is answered without a ringing phase now rings the doorbell once ([#147](https://github.com/mastalir1980/ha-2N-intercom/issues/147)). Thanks to [SaschaDe](https://github.com/SaschaDe) for reporting this on the 2N Helios IP Vario and for the first patch ([#148](https://github.com/mastalir1980/ha-2N-intercom/pull/148)).
+- An occasional HTTP 401 with correct credentials no longer makes entities unavailable. The integration retries the request once and uses a separate session for the event log. Incorrect credentials still trigger reauthentication ([#149](https://github.com/mastalir1980/ha-2N-intercom/issues/149)).
+
+### Docs
+
+- Home Assistant's documentation and issue links now point to this repository. Find 2N Intercom in the Marketplace under **Doorbells & intercoms** and **Local network**. The README has [Marketplace installation steps](README.md#marketplace-home-assistant-202611).
+- The README explains how to set up [two-way audio via SIP](README.md#two-way-audio-via-sip-optional) separately from this integration. The integration's camera stream still does not support two-way audio.
+- The [Control4 door station notes](README.md#control4-door-stations-rebranded-2n) now include the reported DS2 and DS2 Mini firmware and list the DS3 as untested. The README also explains [why the DS2 has no firmware update entity](README.md#firmware-updates).
+
 ## 1.6.0 - 2026-11-21
 
 ### Features
