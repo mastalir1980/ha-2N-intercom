@@ -305,8 +305,14 @@ Zařízení má vlastní plánovač aktualizací. Konfigurace (cesty z UI a ze z
   `POST /api/system/db/values` (multipart `blob-json` se seznamem cest; tak
   čte UI) vrací s Digest i Basic `{"success": false, "error": {"code": 9,
   "description": "authorization required"}}` – funguje jen s webovou session.
-- **Zápis:** jen webová session (`PUT /api/system/db/values`, nebo `/ajax`
-  `db.set`), případně nahráním celé konfigurace. Pro integraci ne.
+  Výjimka: úrovně podsvícení a LED (viz níže).
+- **Zápis:** webová session (`PUT /api/system/db/values`, nebo `/ajax`
+  `db.set`), nebo `PUT /api/config` (viz níže).
+- **Zápis jedné hodnoty (ověřeno na fw 2.43, dvě zařízení):** `PUT /api/config`
+  (multipart `blob-cfg`) přijme i XML jen s jedním elementem, např.
+  `<DeviceDatabase Version="…"><Backlight><BkNightBrightness>2</BkNightBrightness></Backlight></DeviceDatabase>`,
+  a ostatní nastavení nechá beze změny. 2N to nedokumentuje; na fw 3.x neověřeno.
+  Používá to `door_settings.py` pro podsvícení tlačítek a stavové LED.
 - `/ajax` (příkazy `db.get`, `autoupdate.updatefirmware`,
   `system.applynewfirmware`, …) je interní API UI se session (`sid`);
   s Digest vrací `400`. `autoupdate.updatefirmware` spouští aktualizaci

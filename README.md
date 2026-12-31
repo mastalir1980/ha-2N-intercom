@@ -55,6 +55,12 @@ Home Assistant custom integration for 2N IP Intercom systems with camera, doorbe
 - Relay/input states are read from the device (`switch/status`, `io/status`), not optimistic
 - HomeKit accessory mapping per relay type
 
+### Button backlight and status LEDs
+- **Number** entities (0-100 %) for the button backlight and the status LEDs, each with a day and a night level. They are configuration entities on the device page
+- The levels are read from and written to the intercom's own configuration, so they match the intercom's web interface and survive a restart
+- Only levels the intercom reports get an entity. Reading and writing both need the **System - Control** privilege; without it, no number entities are created
+- The entities load on firmware 2.43 (Control4 DS2 and DS2 Mini); changing a level was checked with the night backlight on the DS2. Not tested on firmware 3.x
+
 ### Configuration
 - UI-driven two-step setup (connection → device). Auto-detection tries verified HTTPS:443, then unverified HTTPS for self-signed certificates, and finally HTTP:80 with a warning
 - **Reauth flow** — when credentials are rejected the integration raises `ConfigEntryAuthFailed`, so HA opens a notification asking the user to re-enter credentials instead of looping on `ConfigEntryNotReady`
@@ -259,7 +265,7 @@ on the intercom. Grant the privileges for the features you use:
 | Privilege (group - Monitoring/Control) | Features that need it |
 |---|---|
 | **System - Monitoring** | Device information and capability discovery (`/api/system/info`, `/api/system/caps`) |
-| **System - Control** | Directory lookup (`/api/dir/query`): called-ID peers, the grant-access user list, and user names for access events |
+| **System - Control** | Directory lookup (`/api/dir/query`): called-ID peers, the grant-access user list, and user names for access events. Also the button backlight and status LED levels (`/api/config`) |
 | **Switches - Monitoring** | Logical relay discovery and state for switch/cover entities (`/api/switch/caps`, `/api/switch/status`) |
 | **Switches - Control** | Door/gate relay commands from switch/cover entities (`/api/switch/ctrl`) |
 | **I/O - Monitoring** | Physical input/output discovery and state, including module and tamper ports (`/api/io/caps`, `/api/io/status`) |
@@ -279,13 +285,17 @@ the integration's endpoint usage is listed in [API Reference](docs/API_REFERENCE
 **Without System - Control**, the integration still works with the other required
 privileges, but directory-backed features degrade: called-ID peers and grant-access
 users cannot be loaded from the directory, and access-event names cannot be
-resolved through it. The options flow's **Device** step shows the translated
+resolved through it. The button backlight and status LED entities are not created.
+The options flow's **Device** step shows the translated
 `directory_unavailable` error without blocking the form; an already saved
 grant-access user UUID remains selectable.
 
 **System - Control also permits system configuration changes**, not just directory
 reads. Only grant it if you accept that broader permission; the integration uses
-it for directory queries, not to change system configuration.
+it for directory queries and for the button backlight and status LED levels. The
+2N API can only return the whole configuration, which includes password hashes and
+the licence; the integration keeps the four levels and discards the rest. When you
+change a level, it uploads that one setting only.
 
 ### Initial setup
 
@@ -714,6 +724,7 @@ The integration negotiates Basic vs Digest per request — see the **Authenticat
 | `/api/log/subscribe`, `/api/log/pull`, `/api/log/unsubscribe` | Push-driven event stream |
 | `/api/dir/query` | Ringing-account peers, grant-access users, user names for access events |
 | `/api/accesspoint/grantaccess` | `grant_access` service backend |
+| `/api/config` | Read (GET) and change (PUT, one setting at a time) the button backlight and status LED levels |
 | `/api/switch/caps`, `/api/switch/status`, `/api/switch/ctrl` | Relay control + cached state |
 | `/api/io/caps`, `/api/io/status` | Physical input/output discovery + cached state |
 | `/api/io/ctrl` | Direct latching output control (requires I/O control privilege) |
@@ -733,6 +744,7 @@ The integration uses two data channels:
 - **Event subscriptions (primary)** — `/api/log/subscribe` + `/api/log/pull` long-poll loop. Subscribes to `CallStateChanged`, `CallSessionStateChanged`, `SwitchStateChanged`, `InputChanged`, `OutputChanged`, `RegistrationStateChanged`, `ConfigurationChanged`, `CapabilitiesChanged`, `DeviceState`, (when available) `MotionDetected`, and the access-control events plus `DirectoryChanged` that the device lists in `/api/log/caps`. State changes arrive within ~1 second. The listener auto-resubscribes with exponential backoff on failures and forces a full baseline refresh after each reconnect
 - **Backup polling (safety net)** — the coordinator polls status endpoints (`switch/status`, `io/status`, `phone/status`, `call/status`, `system/info`) at the configured interval (default 60 seconds). This catches any events missed during subscription gaps, including installed firmware changes, but does not perform ring detection — ring detection is exclusively event-driven
 - **Static caps** — `switch/caps`, `io/caps`, and camera transport info are fetched once at setup and cached. Switch caps are also refreshed on `ConfigurationChanged` / `CapabilitiesChanged` events and after each successful log (re)subscription. Polling refreshes switch caps only when uncached or at least 10 minutes after the last successful fetch, regardless of the scan interval; failed refreshes retain the cache and can retry on subsequent polls
+- **Backlight and LED levels** — the device configuration is read at setup, after `ConfigurationChanged` events and about 20 seconds after a change made from Home Assistant (2N documents about 15 seconds for an upload to apply). It is never polled on a timer, except for a retry every five minutes until the first read succeeds
 - **Firmware catalog** — the update entity uses a separate six-hour timer and HA's shared HTTP session, never the device's authenticated session. Catalog failures do not affect the coordinator or log subscription
 
 ## Use Cases
@@ -838,6 +850,8 @@ custom_components/2n_intercom/
 ├── update.py                # Informational firmware update entity + six-hour timer
 ├── firmware.py              # Unauthenticated public firmware catalog checks
 ├── web.py                   # Shared credential-free device web UI URL
+├── number.py                # Button backlight + status LED levels
+├── door_settings.py         # Reads/writes single settings in /api/config
 ├── switch.py                # Door relay platform
 ├── cover.py                 # Gate relay platform
 ├── manifest.json
