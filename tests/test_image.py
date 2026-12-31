@@ -1,4 +1,4 @@
-"""Unit tests for the last-ring image entity (TASK-9)."""
+"""Unit tests for the last-ring and last-access image entities."""
 
 from __future__ import annotations
 
@@ -91,6 +91,10 @@ class FakeCoordinator:
     def __init__(self, snapshot=None, snapshot_time=None) -> None:
         self.ring_snapshot = snapshot
         self.ring_snapshot_time = snapshot_time
+        self.last_access_snapshot = None
+        self.last_access_snapshot_time = None
+        self.last_access_credential_type = None
+        self.last_access_media_content_id = None
         self.last_update_success = True
 
     def get_device_info(self, entry_id, name):
@@ -111,7 +115,7 @@ class LastRingImageTests(unittest.IsolatedAsyncioTestCase):
             hass,
         )
 
-    async def test_setup_entry_adds_single_image(self) -> None:
+    async def test_setup_entry_adds_both_images(self) -> None:
         coordinator = FakeCoordinator()
         entry = FakeConfigEntry("entry-1")
         entry.runtime_data = types.SimpleNamespace(coordinator=coordinator)
@@ -123,8 +127,12 @@ class LastRingImageTests(unittest.IsolatedAsyncioTestCase):
             lambda entities, update_before_add=False: added.extend(entities),
         )
 
-        self.assertEqual(len(added), 1)
-        self.assertEqual(added[0]._attr_unique_id, "entry-1_last_ring")
+        self.assertEqual([entity._attr_unique_id for entity in added], [
+            "entry-1_last_ring", "entry-1_last_access",
+        ])
+        self.assertIsInstance(added[1], self.module.TwoNIntercomLastAccessImage)
+        self.assertIsInstance(added[1], self.module.TwoNIntercomEntity)
+        self.assertEqual(added[1]._attr_device_info, added[0]._attr_device_info)
 
     def test_static_attributes(self) -> None:
         entity, _coordinator, hass = self._entity()
@@ -158,6 +166,48 @@ class LastRingImageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entity.image_last_updated, captured)
         self.assertEqual(entity.state_writes, 1)
         self.assertEqual(await entity.async_image(), b"new-jpeg")
+
+
+class LastAccessImageTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.module = load_image_module()
+
+    async def test_image_and_attributes_follow_the_same_snapshot(self) -> None:
+        coordinator = FakeCoordinator(b"ring-jpeg")
+        hass = types.SimpleNamespace(data={})
+        entity = self.module.TwoNIntercomLastAccessImage(hass, coordinator, FakeConfigEntry("entry-1"))
+        self.assertEqual(entity._attr_translation_key, "last_access")
+        self.assertEqual(entity._attr_content_type, "image/jpeg")
+        self.assertTrue(entity.image_init_called)
+        self.assertIsNone(entity.image_last_updated)
+        self.assertIsNone(await entity.async_image())
+        self.assertEqual(entity.extra_state_attributes, {
+            "credential_type": None, "media_content_id": None,
+        })
+
+        coordinator.last_access_snapshot = b"saved-jpeg"
+        coordinator.last_access_snapshot_time = datetime(2026, 11, 21, 14, 38, 7, tzinfo=timezone.utc)
+        coordinator.last_access_credential_type = "card"
+        media_id = "media-source://media_source/local/2n_intercom/front_door/2026-11-21/143807-access-granted.jpg"
+        coordinator.last_access_media_content_id = media_id
+        entity._handle_coordinator_update()
+        self.assertEqual(await entity.async_image(), b"saved-jpeg")
+        self.assertEqual(entity.image_last_updated, coordinator.last_access_snapshot_time)
+        self.assertEqual(entity.extra_state_attributes, {
+            "credential_type": "card", "media_content_id": media_id,
+        })
+
+        coordinator.last_access_snapshot = b"unsaved-jpeg"
+        coordinator.last_access_snapshot_time = datetime(2026, 11, 21, 14, 38, 8, tzinfo=timezone.utc)
+        coordinator.last_access_credential_type = "code"
+        coordinator.last_access_media_content_id = None
+        entity._handle_coordinator_update()
+        self.assertEqual(await entity.async_image(), b"unsaved-jpeg")
+        self.assertEqual(entity.image_last_updated, coordinator.last_access_snapshot_time)
+        self.assertEqual(entity.extra_state_attributes, {
+            "credential_type": "code", "media_content_id": None,
+        })
 
 
 if __name__ == "__main__":

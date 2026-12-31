@@ -30,6 +30,11 @@ _ACCESS_TYPES = {
     "AccessLimited": "access_limited",
 }
 _CREDENTIAL_EVENTS = tuple(_ACCESS_TYPES)[:4]
+_GRANT_CREDENTIAL_TYPES = dict(zip(
+    (*_CREDENTIAL_EVENTS, "ApiAccessRequested"),
+    ("card", "code", "mobile_key", "fingerprint", "api"),
+    strict=True,
+))
 _SECRETS = {
     "uid": "A1B2C3D4",
     "code": "97531086",
@@ -101,7 +106,8 @@ class CoordinatorEventPictureTests(_CoordinatorTestCase):
         picture_store = None
         if store:
             root = self.root if media_root is _DEFAULT_ROOT else media_root
-            picture_store = self.pictures.EventPictureStore(hass, entry, root, 7)
+            location = ("local", root) if root is not None else None
+            picture_store = self.pictures.EventPictureStore(hass, entry, location, 7)
             await picture_store.async_initialize()
         kwargs.setdefault("ring_snapshot_enabled", True)
         coordinator = self.module.TwoNIntercomCoordinator(
@@ -157,6 +163,16 @@ class CoordinatorEventPictureTests(_CoordinatorTestCase):
         self.assertEqual(coordinator.ring_snapshot_time, timestamp)
         self.assertEqual(coordinator.data.ring_snapshot, image)
         self.assertEqual(coordinator.data.ring_snapshot_time, timestamp)
+
+    def _assert_access(self, coordinator, image, timestamp, credential_type, media_id):
+        for state in (coordinator, coordinator.data):
+            self.assertEqual(state.last_access_snapshot, image)
+            self.assertEqual(state.last_access_snapshot_time, timestamp)
+            self.assertEqual(state.last_access_credential_type, credential_type)
+            self.assertEqual(state.last_access_media_content_id, media_id)
+
+    def _media_id(self, path):
+        return "media-source://media_source/local/" + path.relative_to(self.root).as_posix()
 
     def _assert_private(self, text):
         for value in _SECRETS.values():
@@ -218,14 +234,17 @@ class CoordinatorEventPictureTests(_CoordinatorTestCase):
                 await hass.drain()
                 self.assertEqual(self._files(), set())
                 self.assertEqual(hass.executor_calls, [])
-                self.assertEqual(len(api.snapshot_calls), int(ring_enabled))
+                self.assertEqual(len(api.snapshot_calls), 2 * int(ring_enabled))
                 self.assertEqual(coordinator.ring_count, 1)
                 self.assertEqual(len(hass.bus.events), 2)
                 expected = api.snapshot if ring_enabled else None
                 self.assertEqual(coordinator.ring_snapshot, expected)
+                self.assertEqual(coordinator.last_access_snapshot, expected)
+                self.assertIsNone(coordinator.last_access_media_content_id)
 
     async def test_each_credential_result_saves_kind_without_changing_ring(self) -> None:
-        for name, valid in product(_CREDENTIAL_EVENTS, (True, False)):
+        saved_cases = [*product(_CREDENTIAL_EVENTS, (True, False)), ("ApiAccessRequested", True)]
+        for name, valid in saved_cases:
             with self.subTest(event=name, valid=valid):
                 before = self._files()
                 coordinator, hass, api = await self._new()
@@ -248,14 +267,21 @@ class CoordinatorEventPictureTests(_CoordinatorTestCase):
                 self.assertEqual(coordinator.ring_count, 0)
                 self.assertEqual(coordinator.bus_events_fired, {_ACCESS_TYPES[name]: 1})
                 self._assert_private(path.relative_to(self.root).as_posix())
+                if valid:
+                    self._assert_access(
+                        coordinator, api.snapshot, self.local_time.astimezone(timezone.utc),
+                        _GRANT_CREDENTIAL_TYPES[name], self._media_id(path),
+                    )
+                else:
+                    self._assert_access(coordinator, None, None, None, None)
 
-    async def test_api_and_every_followup_capture_nothing_even_without_throttling(self) -> None:
+    async def test_denied_api_and_followups_capture_nothing_even_without_throttling(self) -> None:
         coordinator, hass, api = await self._new()
         previous_image, previous_time = self._seed_ring(coordinator)
         excluded = tuple(_ACCESS_TYPES)[4:]
         for index, name in enumerate(excluded):
             self.clock.return_value = 100.0 + index * 10
-            self.assertTrue(self._access(coordinator, name))
+            self.assertTrue(self._access(coordinator, name, valid=name != "ApiAccessRequested"))
             await hass.drain()
 
         self.assertEqual(api.snapshot_calls, [])
@@ -297,12 +323,13 @@ class CoordinatorEventPictureTests(_CoordinatorTestCase):
         coordinator, hass, _ = await self._new()
         self._ring(coordinator, peer=_SECRETS["peer"])
         await hass.drain()
-        for index, (name, valid) in enumerate(product(_CREDENTIAL_EVENTS, (True, False)), 1):
+        saved_cases = [*product(_CREDENTIAL_EVENTS, (True, False)), ("ApiAccessRequested", True)]
+        for index, (name, valid) in enumerate(saved_cases, 1):
             self.clock.return_value = 100.0 + index * 10
             self._access(coordinator, name, valid)
             await hass.drain()
 
-        self.assertEqual(len(self._files()), 9)
+        self.assertEqual(len(self._files()), 10)
         for path in self._files():
             relative = path.relative_to(self.root).as_posix()
             self._assert_private(relative)
@@ -332,7 +359,7 @@ class CoordinatorEventPictureTests(_CoordinatorTestCase):
                 api.snapshot = b"within-window"
                 self._emit_kind(coordinator, second)
                 await hass.drain()
-                requests = 1 + int(second == "ring")
+                requests = 1 + int(second != "access-denied")
                 self.assertEqual(len(api.snapshot_calls), requests)
                 self.assertEqual(len(self._files() - before), 1)
                 if second == "ring":
@@ -341,6 +368,11 @@ class CoordinatorEventPictureTests(_CoordinatorTestCase):
                     )
                 else:
                     self._assert_ring(coordinator, previous_image, previous_time)
+                if second == "access-granted":
+                    self._assert_access(
+                        coordinator, b"within-window",
+                        self.local_time.astimezone(timezone.utc), "card", None,
+                    )
 
                 self.clock.return_value = 110.0
                 api.snapshot = b"at-ten-seconds"
@@ -366,6 +398,26 @@ class CoordinatorEventPictureTests(_CoordinatorTestCase):
         self.assertEqual(len(api.snapshot_calls), 1)
         self.assertEqual(len(self._files()), 1)
         self.assertTrue(next(iter(self._files())).name.endswith("-access-granted.jpg"))
+
+    async def test_saved_denial_does_not_change_the_granted_image_or_its_attributes(self) -> None:
+        coordinator, hass, api = await self._new()
+        self._access(coordinator, "CardEntered")
+        await hass.drain()
+        granted_file, = self._files()
+        granted_image = api.snapshot
+
+        self.clock.return_value += 10
+        api.snapshot = b"denied-code"
+        self._access(coordinator, "CodeEntered", False)
+        await hass.drain()
+
+        denied_file, = self._files() - {granted_file}
+        self.assertTrue(denied_file.name.endswith("-access-denied.jpg"))
+        self.assertEqual(denied_file.read_bytes(), api.snapshot)
+        self._assert_access(
+            coordinator, granted_image, self.local_time.astimezone(timezone.utc),
+            "card", self._media_id(granted_file),
+        )
 
     async def test_ring_reserves_before_request_can_trigger_competing_access(self) -> None:
         coordinator, hass, api = await self._new()
@@ -419,23 +471,79 @@ class CoordinatorEventPictureTests(_CoordinatorTestCase):
         for failure in failures:
             with self.subTest(failure=type(failure).__name__):
                 self.clock.return_value = 100.0
-                coordinator, hass, api = await self._new(_FakeAPI(snapshot=failure))
+                before = self._files()
+                coordinator, hass, api = await self._new()
+                self._access(coordinator)
+                await hass.drain()
+                access_path, = self._files() - before
+                access_image = api.snapshot
+                api.snapshot = failure
                 previous_image, previous_time = self._seed_ring(coordinator)
                 with self.assertLogs("custom_components.2n_intercom", level="DEBUG") as logs:
+                    self.clock.return_value += 10
                     self._ring(coordinator)
                     await hass.drain()
-                    self.clock.return_value = 110.0
-                    self._access(coordinator)
+                    self.clock.return_value += 10
+                    self._access(coordinator, "CodeEntered")
                     await hass.drain()
 
                 self._assert_ring(coordinator, previous_image, previous_time)
+                self._assert_access(
+                    coordinator, access_image, self.local_time.astimezone(timezone.utc),
+                    "card", self._media_id(access_path),
+                )
                 self.assertEqual(coordinator.ring_count, 1)
-                self.assertEqual(coordinator.bus_events_fired, {"ring": 1, "card_entered": 1})
-                self.assertEqual(len(hass.bus.events), 2)
-                self.assertEqual(len(api.snapshot_calls), 2)
-                self.assertEqual(self._files(), set())
+                self.assertEqual(
+                    coordinator.bus_events_fired, {"ring": 1, "card_entered": 1, "code_entered": 1}
+                )
+                self.assertEqual(len(hass.bus.events), 3)
+                self.assertEqual(len(api.snapshot_calls), 3)
+                self.assertEqual(self._files() - before, {access_path})
                 self._assert_private("\n".join(logs.output))
-                self.assertIn("keeping previous image", "\n".join(logs.output))
+                self.assertIn("access event picture", "\n".join(logs.output))
+
+    async def test_older_grant_cannot_overwrite_newer_grant_after_slow_capture_or_save(self) -> None:
+        for slow_step in ("capture", "save"):
+            with self.subTest(slow_step=slow_step):
+                self.clock.return_value = 100.0
+                coordinator, hass, api = await self._new()
+                started = asyncio.Event()
+                release = asyncio.Event()
+                original_snapshot = api.async_get_snapshot
+                original_save = coordinator.picture_store.async_save
+
+                async def snapshot(**kwargs):
+                    result = await original_snapshot(**kwargs)
+                    if slow_step == "capture" and result == b"older":
+                        started.set()
+                        await release.wait()
+                    return result
+
+                async def save(kind, data):
+                    if slow_step == "save" and data == b"older":
+                        started.set()
+                        await release.wait()
+                    return await original_save(kind, data)
+
+                api.async_get_snapshot = snapshot
+                api.snapshot = b"older"
+                coordinator.picture_store.async_save = save
+                self._access(coordinator, "CardEntered")
+                try:
+                    await asyncio.wait_for(started.wait(), timeout=1)
+                    api.snapshot = b"newer"
+                    self._access(coordinator, "CodeEntered")
+                    await asyncio.wait_for(hass.tasks[-1], timeout=1)
+                    self._assert_access(
+                        coordinator, b"newer", self.local_time.astimezone(timezone.utc), "code", None,
+                    )
+                finally:
+                    release.set()
+                await hass.drain()
+                self._assert_access(
+                    coordinator, b"newer", self.local_time.astimezone(timezone.utc), "code", None,
+                )
+                self.assertEqual(len(api.snapshot_calls), 2)
 
     async def test_oserror_writes_do_not_escape_or_corrupt_ram_events_or_counters(self) -> None:
         coordinator, hass, api = await self._new()
@@ -457,8 +565,12 @@ class CoordinatorEventPictureTests(_CoordinatorTestCase):
                     )
                     self.clock.return_value += 10
                     api.snapshot = b"access-image-must-not-replace-ring"
-                    self._access(coordinator, valid=False)
+                    self._access(coordinator)
                     await hass.drain()
+                    self._assert_access(
+                        coordinator, api.snapshot, self.local_time.astimezone(timezone.utc),
+                        "card", None,
+                    )
 
                 self.assertEqual(len(logs.records), 2)
                 self._assert_private("\n".join(logs.output))
@@ -497,7 +609,9 @@ class CoordinatorEventPictureTests(_CoordinatorTestCase):
 
                 self.assertEqual(len(logs.records), 1)
                 self._assert_private("\n".join(logs.output))
-                self.assertEqual(len(api.snapshot_calls), 1)
+                self.assertEqual(len(api.snapshot_calls), 2)
+                self.assertEqual(coordinator.last_access_snapshot, api.snapshot)
+                self.assertIsNone(coordinator.last_access_media_content_id)
                 self.assertEqual(coordinator.ring_count, 1)
                 self.assertEqual(coordinator.bus_events_fired, {"ring": 1, "card_entered": 1})
                 self.assertEqual(len(hass.bus.events), 2)

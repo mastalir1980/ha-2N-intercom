@@ -31,6 +31,7 @@ Home Assistant custom integration for 2N IP Intercom systems with camera, doorbe
 - **RTSP stream source** when the device exposes it — requires separate RTSP credentials configured in the options flow (the 2N RTSP server has its own user database independent of the HTTP API accounts)
 - **HTTP API credentials stay in the integration's authenticated request path** — they are not passed to `MjpegCamera` or embedded in HTTP camera URLs exposed to logs, diagnostics, or dashboards
 - **Last-ring image** (`image.<intercom>_last_ring`) — a JPEG captured from the configured camera source the moment the doorbell rings, so you can see who rang even after they left. A failed capture keeps the previous image. Created only when the camera is enabled. After a restart, the newest saved ring picture is restored when event picture saving is opted into; otherwise the image starts empty
+- **Last-access image** (`image.<intercom>_last_access`) — a snapshot of the last granted access by card, keypad code, mobile key, fingerprint or API. Like Last ring, it requires an enabled camera, not **Save event pictures**. Denials and failed captures leave the image unchanged
 - HomeKit-compatible video doorbell
 
 ### Doorbell and call lifecycle
@@ -343,7 +344,7 @@ Saved relay names, door/gate types, and pulse durations are preserved for relays
 | Camera | `mjpeg_width` | 160-2592 (px) | 1280 | MJPEG stream width |
 | Camera | `mjpeg_height` | 160-2592 (px) | 960 | MJPEG stream height |
 | Camera | `mjpeg_fps` | 1-15 | 10 | MJPEG frame rate. Lower values reduce bandwidth |
-| Camera | `save_event_pictures` | bool | `false` | Opt into saving ring and credential access pictures in HA's local media folder. See [Event picture history](#event-picture-history) for privacy and storage requirements |
+| Camera | `save_event_pictures` | bool | `false` | Opt into saving ring and access pictures in HA's local media folder. See [Event picture history](#event-picture-history) for privacy and storage requirements |
 | Camera | `event_picture_retention_days` | int (days), 1-365 | *(no default)* | Mandatory when saving is enabled; choose how many days pictures are kept |
 | Relay | `relay_name` | string | `Relay N` | Display name for this relay |
 | Relay | `relay_device_type` | `door` \| `gate` | `door` | Door → switch entity, Gate → cover entity |
@@ -365,15 +366,44 @@ Pictures appear in **Media → My media → 2n_intercom** as JPEG files:
 <media dir>/2n_intercom/<slugified entry title>/<YYYY-MM-DD>/<HHMMSS>-<kind>.jpg
 ```
 
-Dates and times use Home Assistant's local time. The entry title is converted to a safe folder name. The kinds are `ring`, `access-granted` and `access-denied`: rings and card, keypad-code, mobile-key or fingerprint access attempts use the configured camera source. API-triggered access is not photographed. Filenames do not contain credential or user identifiers.
+Dates and times use Home Assistant's local time. The entry title is converted to a safe folder name. The kinds are `ring`, `access-granted` and `access-denied`: rings and card, keypad-code, mobile-key or fingerprint access attempts use the configured camera source. Granted API access (including `2n_intercom.grant_access`) is also captured and saved as `access-granted`; denied API attempts are not photographed. Filenames do not contain credential or user identifiers.
 
 The media root is `hass.config.media_dirs["local"]`, or the only configured media directory if there is exactly one and no `local` entry. It must already exist and be writable; an unavailable media root prevents enabling saving. A media root whose path contains a symbolic link (the folder itself or any parent folder) is treated as unavailable. With several directories and no `local` entry, no root is selected.
 
-At most one picture is saved per entry every **10 seconds**, across all three kinds. A ring within this throttle window still updates the last-ring image in memory even though no additional file is saved. Retention cleanup runs at setup and every **24 hours**, deleting expired pictures and then empty date folders **only inside this entry's own folder**.
+At most one picture is saved per entry every **10 seconds**, across all three kinds. Rings and granted access within this window still update their respective image entities in memory, even though no additional file is saved. Retention cleanup runs at setup and every **24 hours**, deleting expired pictures and then empty date folders **only inside this entry's own folder**.
 
-After a restart with saving on, the last-ring image restores the newest saved `ring` picture until the next ring; access pictures are never used for it. With saving off, the last-ring image starts empty after a restart as before. Renaming the integration entry creates a new folder: the old folder is no longer cleaned automatically and must be deleted manually.
+After a restart with saving on, Last ring restores the newest saved `ring` picture and Last access restores the newest saved `access-granted` picture. With saving off, both start empty. Renaming the integration entry creates a new folder: the old folder is no longer cleaned automatically and must be deleted manually.
 
-**Privacy:** these pictures show people. Opting in stores them on the Home Assistant disk, where **every Home Assistant user with media access can see them**, and **Home Assistant backups include them**. Choose a retention period appropriate for your household and account for any copies retained in backups.
+**Privacy:** these pictures show people, including when a door was opened remotely. With the camera enabled, people with access to the image entity can see the latest granted-access snapshot even with saving off. Opting in stores a history on the Home Assistant disk, where **every Home Assistant user with media access can see it**, and **Home Assistant backups include it**. Choose a retention period appropriate for your household and account for copies in backups or on phones that receive notifications.
+
+#### Notify with the last-access picture
+
+The Last access entity's `credential_type` is `card`, `code`, `mobile_key`, `fingerprint` or `api`. It is `null` on a restored picture because history does not store the credential type. The `media_content_id` attribute is the `media-source://` ID for the displayed picture when it was saved, or `null` otherwise. Neither attribute contains user names or credential values. A saved link stops working when retention removes the file.
+
+Use the image entity as the trigger, not `2n_intercom_event`: the event fires immediately, before the picture is ready, and its payload has no picture link. This Companion App example sends a notification only when the picture was saved. Replace the entity and notification service with yours.
+
+```yaml
+automation:
+  - alias: Notify when access is granted with a saved picture
+    triggers:
+      - trigger: state
+        entity_id: image.home_intercom_last_access
+        to: null  # Ignore attribute-only changes
+    conditions:
+      - condition: template
+        value_template: >-
+          {{ trigger.to_state is not none
+             and trigger.to_state.attributes.get('media_content_id') is not none
+             and trigger.to_state.attributes.get('credential_type') is not none }}
+    actions:
+      - action: notify.mobile_app_your_phone
+        data:
+          message: "Access granted ({{ trigger.to_state.attributes.credential_type }})"
+          data:
+            image: >-
+              {{ trigger.to_state.attributes.media_content_id
+                 | replace('media-source://media_source/', '/media/', 1) | urlencode }}
+```
 
 ### Example: single-family house (door + gate)
 
@@ -397,6 +427,7 @@ Resulting entities:
 
 - `camera.home_intercom_camera`
 - `image.home_intercom_last_ring` *(snapshot taken at the last ring)*
+- `image.home_intercom_last_access` *(snapshot taken at the last granted access)*
 - `event.home_intercom_doorbell` *(one `ring` event per ring; auto-linked to the camera by HomeKit)*
 - `binary_sensor.home_intercom_input_1` *(built-in input, existing entity preserved)*
 - `binary_sensor.home_intercom_input_modul1_input1`, `binary_sensor.home_intercom_input_modul1_input2` *(one per additional input port; actual ports depend on the device and extension modules)*

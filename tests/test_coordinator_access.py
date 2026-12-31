@@ -564,6 +564,47 @@ class AccessEventParsingTests(_CoordinatorTestCase):
         coordinator._publish_event_state()
         self.assertIs(coordinator.data.last_access_event, coordinator.last_access_event)
 
+    async def test_only_credential_grants_update_last_access_without_a_store(self) -> None:
+        coordinator, hass, api = self._make(ring_snapshot_enabled=True)
+        credentials = {
+            "CardEntered": "card", "CodeEntered": "code", "MobKeyEntered": "mobile_key",
+            "FingerEntered": "fingerprint", "ApiAccessRequested": "api",
+        }
+        for index, (name, credential) in enumerate(credentials.items(), start=1):
+            with self.subTest(event=name):
+                api.snapshot = f"jpeg-{index}".encode()
+                captured_at = datetime(2026, 12, 1, 0, 0, index, tzinfo=timezone.utc)
+                with patch.object(self.module.dt_util, "utcnow", return_value=captured_at):
+                    self.assertTrue(self._process(coordinator, name, {"valid": True}))
+                    await hass.drain()
+                self.assertEqual(coordinator.data.last_access_snapshot, api.snapshot)
+                self.assertEqual(coordinator.data.last_access_snapshot_time, captured_at)
+                self.assertEqual(coordinator.data.last_access_credential_type, credential)
+                self.assertIsNone(coordinator.data.last_access_media_content_id)
+                self.assertEqual(len(api.snapshot_calls), index)
+
+        previous = coordinator.last_access_snapshot
+        previous_time = coordinator.last_access_snapshot_time
+        for name in credentials:
+            self.assertTrue(self._process(coordinator, name, {"valid": False}))
+            self.assertFalse(self._process(coordinator, name, {}))
+        for name in ("UserAuthenticated", "UserRejected", "AccessTaken", "AccessBlocked", "AccessLimited"):
+            self.assertTrue(self._process(coordinator, name, {"valid": True, "state": "in"}))
+        await hass.drain()
+        self.assertEqual(len(api.snapshot_calls), len(credentials))
+        self.assertEqual(coordinator.last_access_snapshot, previous)
+        self.assertEqual(coordinator.last_access_snapshot_time, previous_time)
+        self.assertEqual(coordinator.last_access_credential_type, "api")
+
+    async def test_grant_does_not_capture_when_device_definitely_has_no_camera(self) -> None:
+        coordinator, hass, api = self._make(ring_snapshot_enabled=True)
+        api.camera_present = False
+        self.assertTrue(self._process(coordinator, "CardEntered", {"valid": True}))
+        await hass.drain()
+        self.assertEqual(api.snapshot_calls, [])
+        self.assertIsNone(coordinator.last_access_snapshot)
+        self.assertEqual(len(hass.bus.events), 1)
+
     async def test_as_dict_is_serialisable(self) -> None:
         coordinator, _hass, _ = self._make()
         self._process(coordinator, "UserAuthenticated", {"ap": 0, "session": 1, "name": "A", "uuid": "U"})
@@ -970,13 +1011,19 @@ class RingSnapshotTests(_CoordinatorTestCase):
         api.async_get_system_info = system_info
         self._ring(coordinator)
         await hass.drain()
+        api.snapshot = b"access-jpeg"
         coordinator._process_log_event({"event": "FingerEntered", "params": {"valid": True}})
+        await hass.drain()
 
         data = await coordinator._async_update_data()
 
         self.assertEqual(data.ring_snapshot, b"jpeg-1")
         self.assertIsNotNone(data.ring_snapshot_time)
         self.assertEqual(data.last_access_event.event_type, "FingerEntered")
+        self.assertEqual(data.last_access_snapshot, b"access-jpeg")
+        self.assertEqual(data.last_access_snapshot_time, coordinator.last_access_snapshot_time)
+        self.assertEqual(data.last_access_credential_type, "fingerprint")
+        self.assertIsNone(data.last_access_media_content_id)
 
 
 if __name__ == "__main__":

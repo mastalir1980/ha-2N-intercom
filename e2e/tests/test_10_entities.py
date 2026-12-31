@@ -49,7 +49,7 @@ def test_camera_snapshot_is_jpeg(ha, entry, registry):
 
 
 def test_camera_entities_follow_device_camera(entry, registry, twon):
-    """HA has a camera and a last-ring image <-> 2N camera/caps lists a camera."""
+    """HA has camera and snapshot entities <-> 2N camera/caps lists a camera."""
     options = entry.get("options") or {}
     if not options.get("enable_camera", (entry.get("data") or {}).get("enable_camera", True)):
         pytest.skip("camera is switched off in the entry options")
@@ -63,6 +63,14 @@ def test_camera_entities_follow_device_camera(entry, registry, twon):
     assert (image is not None) == device_has_camera, (
         f"last-ring image present={image is not None}, device camera={device_has_camera}"
     )
+    access_image = find_by_suffix(registry, entry["entry_id"], "last_access")
+    assert (access_image is not None) == device_has_camera, (
+        f"last-access image present={access_image is not None}, device camera={device_has_camera}"
+    )
+    if device_has_camera:
+        assert access_image["entity_id"].startswith("image.")
+        assert access_image.get("device_id"), "last-access image has no device"
+        assert access_image["device_id"] == camera.get("device_id")
 
 
 def test_camera_stream_contains_jpeg_frames(ha, entry, registry):

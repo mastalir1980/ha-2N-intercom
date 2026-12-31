@@ -263,6 +263,9 @@
     "image": {
       "last_ring": {
         "name": "Poslední zazvonění"
+      },
+      "last_access": {
+        "name": "Poslední přístup"
       }
     }
   },

@@ -267,6 +267,9 @@
     "image": {
       "last_ring": {
         "name": "Last ring"
+      },
+      "last_access": {
+        "name": "Last access"
       }
     }
   },

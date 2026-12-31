@@ -68,7 +68,7 @@ from .coordinator import (
     async_delete_api_privilege_issues,
     async_delete_basic_auth_issue,
 )
-from .event_pictures import EventPictureStore, resolve_media_root
+from .event_pictures import EventPictureStore, resolve_media_location
 
 if TYPE_CHECKING:
     from .coordinator import TwoNIntercomConfigEntry
@@ -102,7 +102,7 @@ def _get_platforms(
         entry, CONF_ENABLE_CAMERA, DEFAULT_ENABLE_CAMERA
     ):
         platforms.append("camera")
-        # "Last ring" snapshot image — needs the camera, so it follows it.
+        # The snapshot images need the camera, so they follow it.
         platforms.append("image")
 
     if _get_option(entry, CONF_ENABLE_DOORBELL, DEFAULT_ENABLE_DOORBELL):
@@ -598,13 +598,21 @@ async def async_setup_entry(
             _LOGGER.warning("Event pictures disabled: invalid or missing retention period")
         else:
             store = EventPictureStore(
-                hass, entry, resolve_media_root(hass.config.media_dirs), int(retention)
+                hass, entry, resolve_media_location(hass.config.media_dirs), int(retention)
             )
             await store.async_initialize()
             coordinator.picture_store = store
-            saved_ring = await store.async_load_newest_ring()
+            saved_ring = await store.async_load_newest("ring")
             if saved_ring is not None and coordinator.ring_snapshot is None:
-                coordinator._ring_snapshot, coordinator._ring_snapshot_time = saved_ring
+                coordinator._ring_snapshot, coordinator._ring_snapshot_time, _ = saved_ring
+                coordinator._publish_event_state()
+            saved_access = await store.async_load_newest("access-granted")
+            if saved_access is not None and coordinator.last_access_snapshot is None:
+                (
+                    coordinator._last_access_snapshot,
+                    coordinator._last_access_snapshot_time,
+                    coordinator._last_access_media_content_id,
+                ) = saved_access
                 coordinator._publish_event_state()
             if store.enabled:
                 entry.async_create_background_task(
@@ -652,6 +660,7 @@ async def async_setup_entry(
         for domain, unique_id in (
             ("camera", f"{entry.entry_id}_camera"),
             ("image", f"{entry.entry_id}_last_ring"),
+            ("image", f"{entry.entry_id}_last_access"),
         ):
             stale_entity = registry.async_get_entity_id(domain, DOMAIN, unique_id)
             if stale_entity:

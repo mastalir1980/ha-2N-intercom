@@ -618,15 +618,18 @@ class EventPictureSetupTests(unittest.IsolatedAsyncioTestCase):
         os.utime(path, (mtime, mtime))
         return path
 
-    async def test_setup_restores_newest_ring_and_image_file_time_before_forwarding(self) -> None:
+    async def test_setup_restores_newest_picture_of_each_kind_before_forwarding(self) -> None:
         now = datetime.now(timezone.utc)
         self._saved("ring", b"old", now.timestamp() - 10, date="2026-11-20")
         newest = self._saved("ring", b"newest", now.timestamp() - 5)
-        self._saved("access-granted", b"access", now.timestamp(), name="235959")
-        self._saved("access-denied", b"denied", now.timestamp(), name="235958")
+        self._saved("access-granted", b"older access", now.timestamp() - 10, name="100000")
+        access = self._saved("access-granted", b"newest access", now.timestamp() - 2, name="110000")
+        self._saved("access-denied", b"denied", now.timestamp(), name="235959")
+        self.hass.config.media_dirs = {"archive": str(self.root)}
 
         async def forward(entry, platforms):
             self.assertEqual(entry.runtime_data.coordinator.ring_snapshot, b"newest")
+            self.assertEqual(entry.runtime_data.coordinator.last_access_snapshot, b"newest access")
             self.assertIn("image", platforms)
 
         with patch.object(self.hass.config_entries, "async_forward_entry_setups", forward):
@@ -634,6 +637,9 @@ class EventPictureSetupTests(unittest.IsolatedAsyncioTestCase):
         restored_time = datetime.fromtimestamp(newest.stat().st_mtime, timezone.utc)
         self.assertEqual(coordinator.ring_snapshot_time, restored_time)
         self.assertEqual(coordinator.data.ring_snapshot, b"newest")
+        access_time = datetime.fromtimestamp(access.stat().st_mtime, timezone.utc)
+        self.assertEqual(coordinator.data.last_access_snapshot_time, access_time)
+        self.assertEqual(coordinator.data.last_access_snapshot, b"newest access")
 
         from test_image import load_image_module
 
@@ -642,10 +648,24 @@ class EventPictureSetupTests(unittest.IsolatedAsyncioTestCase):
         entity = image_module.TwoNIntercomLastRingImage(self.hass, coordinator, self.entry)
         self.assertEqual(await entity.async_image(), b"newest")
         self.assertEqual(entity.image_last_updated, restored_time)
+        access_entity = image_module.TwoNIntercomLastAccessImage(
+            self.hass, coordinator, self.entry
+        )
+        self.assertEqual(await access_entity.async_image(), b"newest access")
+        self.assertEqual(access_entity.image_last_updated, access_time)
+        self.assertEqual(access_entity.extra_state_attributes, {
+            "credential_type": None,
+            "media_content_id": (
+                "media-source://media_source/archive/2n_intercom/front_door/"
+                "2026-11-21/110000-access-granted.jpg"
+            ),
+        })
         await self._unload()
 
     async def test_off_camera_off_and_no_camera_do_not_read_saved_images(self) -> None:
-        self._saved("ring", b"saved", datetime.now(timezone.utc).timestamp())
+        now = datetime.now(timezone.utc).timestamp()
+        self._saved("ring", b"saved", now)
+        self._saved("access-granted", b"saved access", now)
         for options, camera_present in (
             ({}, True),
             ({"save_event_pictures": False, "event_picture_retention_days": 30}, True),
@@ -659,6 +679,9 @@ class EventPictureSetupTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(coordinator.picture_store)
                 self.assertIsNone(coordinator.ring_snapshot)
                 self.assertIsNone(coordinator.ring_snapshot_time)
+                self.assertIsNone(coordinator.last_access_snapshot)
+                self.assertIsNone(coordinator.last_access_snapshot_time)
+                self.assertIsNone(coordinator.last_access_media_content_id)
                 self.assertEqual(self.hass.executor_calls, [])
                 self.assertEqual(self.hass.picture_timers, [])
                 await self._unload()
@@ -680,7 +703,7 @@ class EventPictureSetupTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(old.parent.exists())
         self.assertEqual(
             [func.__name__ for func, _ in self.hass.executor_calls],
-            ["is_writable", "newest_ring_picture", "cleanup_pictures"],
+            ["is_writable", "newest_picture", "newest_picture", "cleanup_pictures"],
         )
         self.assertEqual(len(self.hass.picture_timers), 1)
         timer = self.hass.picture_timers[0]
@@ -1488,6 +1511,7 @@ class IntegrationSetupTests(unittest.IsolatedAsyncioTestCase):
         entities = {
             ("camera", "2n_intercom", "entry-1_camera"): "camera.front_door",
             ("image", "2n_intercom", "entry-1_last_ring"): "image.front_door_last_ring",
+            ("image", "2n_intercom", "entry-1_last_access"): "image.front_door_last_access",
             ("camera", "2n_intercom", "entry-2_camera"): "camera.other_intercom",
         }
         registry = hass.entity_registry
@@ -1524,7 +1548,7 @@ class IntegrationSetupTests(unittest.IsolatedAsyncioTestCase):
                 for _entry_id, platforms in hass.config_entries.forwarded:
                     self.assertIn("camera", platforms)
                     self.assertIn("image", platforms)
-                self.assertEqual(len(entities), 3)
+                self.assertEqual(len(entities), 4)
                 hass.entity_registry.async_remove.assert_not_called()
 
     async def test_setup_removes_only_stale_telephony_sensors_when_unsupported(self):

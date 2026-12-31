@@ -66,6 +66,9 @@ class PictureHelpersTests(unittest.TestCase):
         self.assertIsNone(resolve({}))
         self.assertIsNone(resolve({"a": "/a", "b": "/b"}))
         self.assertIsNone(resolve({"local": ""}))
+        location = self.module.resolve_media_location
+        self.assertEqual(location({"custom": "/custom"}), ("custom", Path("/custom")))
+        self.assertEqual(location({"custom": "/custom", "local": "/media"}), ("local", Path("/media")))
 
     def test_slug_names_are_single_ascii_components(self) -> None:
         for title, expected in (
@@ -173,7 +176,7 @@ class PictureHelpersTests(unittest.TestCase):
         link = self.root / "linked_device"
         link.symlink_to(self.device_dir, target_is_directory=True)
         self.assertEqual(self.module.cleanup_pictures(link, self.local_time), 0)
-        self.assertIsNone(self.module.newest_ring_picture(link))
+        self.assertIsNone(self.module.newest_picture(link, "ring"))
         self.assertTrue(path.exists())
 
     def test_cleanup_skips_file_errors_with_private_data_free_debug(self) -> None:
@@ -191,19 +194,19 @@ class PictureHelpersTests(unittest.TestCase):
         self._picture("235959-ring.jpg", b"older", mtime=200, folder="2026-11-20")
         self._picture("143807-ring.jpg", b"first", mtime=300)
         self._picture("143807-ring-2.jpg", b"second", mtime=400)
-        self._picture("143807-ring-10.jpg", b"newest", mtime=100)
+        newest = self._picture("143807-ring-10.jpg", b"newest", mtime=100)
         self._picture("235959-access-granted.jpg", b"access", mtime=500)
         self._picture("235959-access-denied.jpg", b"denied", mtime=600)
         self._picture("235959-ring-secret.jpg", b"not a ring", mtime=700)
-        result = self.module.newest_ring_picture(self.device_dir)
-        self.assertEqual(result, (b"newest", datetime.fromtimestamp(100, timezone.utc)))
+        result = self.module.newest_picture(self.device_dir, "ring")
+        self.assertEqual(result, (b"newest", datetime.fromtimestamp(100, timezone.utc), newest))
 
     def test_restore_ignores_symlink_and_empty_files(self) -> None:
         path = self._picture("143807-ring.jpg", b"image", mtime=100)
         self._picture("143808-ring.jpg", b"")
         (path.parent / "143809-ring.jpg").symlink_to(path)
-        self.assertEqual(self.module.newest_ring_picture(self.device_dir)[0], b"image")
-        self.assertIsNone(self.module.newest_ring_picture(self.root / "missing"))
+        self.assertEqual(self.module.newest_picture(self.device_dir, "ring")[0], b"image")
+        self.assertIsNone(self.module.newest_picture(self.root / "missing", "ring"))
 
 
 class PictureStoreTests(unittest.IsolatedAsyncioTestCase):
@@ -218,21 +221,26 @@ class PictureStoreTests(unittest.IsolatedAsyncioTestCase):
         self.root = Path(self.temporary.name)
         self.hass = ExecutorHass()
         self.store = self.module.EventPictureStore(
-            self.hass, types.SimpleNamespace(title="../Front Door/"), self.root, 2
+            self.hass, types.SimpleNamespace(title="../Front Door/"), ("archive", self.root), 2
         )
         await self.store.async_initialize()
 
     async def test_all_file_io_is_in_executor_and_not_event_loop_thread(self) -> None:
         now = datetime(2026, 11, 21, 14, 38, 7, tzinfo=timezone.utc)
         with patch.object(self.dt, "now", return_value=now):
-            await self.store.async_save("ring", b"jpeg")
-        loaded = await self.store.async_load_newest_ring()
+            media_id = await self.store.async_save("ring", b"jpeg")
+        self.assertEqual(
+            media_id,
+            "media-source://media_source/archive/2n_intercom/front_door/2026-11-21/143807-ring.jpg",
+        )
+        loaded = await self.store.async_load_newest("ring")
         self.assertEqual(loaded[0], b"jpeg")
+        self.assertEqual(loaded[2], media_id)
         with patch.object(self.dt, "utcnow", return_value=now):
             await self.store.async_cleanup()
         self.assertEqual(
             [func.__name__ for func, _ in self.hass.executor_calls],
-            ["is_writable", "_save_picture", "newest_ring_picture", "cleanup_pictures"],
+            ["is_writable", "_save_picture", "newest_picture", "cleanup_pictures"],
         )
         self.assertTrue(all(thread != threading.get_ident() for thread in self.hass.executor_threads))
         self.assertEqual(
@@ -251,7 +259,8 @@ class PictureStoreTests(unittest.IsolatedAsyncioTestCase):
         for root in (None, self.root / "missing", self.root):
             with self.subTest(root=root):
                 store = self.module.EventPictureStore(
-                    self.hass, types.SimpleNamespace(title="Private Visitor"), root, 1
+                    self.hass, types.SimpleNamespace(title="Private Visitor"),
+                    ("local", root) if root is not None else None, 1,
                 )
                 with (
                     patch.object(self.module, "is_writable", return_value=False),
@@ -260,9 +269,9 @@ class PictureStoreTests(unittest.IsolatedAsyncioTestCase):
                     await store.async_initialize()
                     await store.async_initialize()
                     self.assertFalse(store.try_reserve())
-                    await store.async_save("ring", b"jpeg")
+                    self.assertIsNone(await store.async_save("ring", b"jpeg"))
                     await store.async_cleanup()
-                    self.assertIsNone(await store.async_load_newest_ring())
+                    self.assertIsNone(await store.async_load_newest("ring"))
                 self.assertEqual(len(logs.records), 1)
                 self.assertNotIn("Private Visitor", "\n".join(logs.output))
                 self.assertNotIn(str(self.root), "\n".join(logs.output))
@@ -272,7 +281,7 @@ class PictureStoreTests(unittest.IsolatedAsyncioTestCase):
             patch.object(self.module, "write_picture", side_effect=OSError("secret card at private path")),
             self.assertLogs(self.module._LOGGER, level="WARNING") as logs,
         ):
-            await self.store.async_save("ring", b"jpeg")
+            self.assertIsNone(await self.store.async_save("ring", b"jpeg"))
         self.assertEqual(len(logs.records), 1)
         self.assertNotIn("secret card", "\n".join(logs.output))
         self.assertNotIn(str(self.root), "\n".join(logs.output))

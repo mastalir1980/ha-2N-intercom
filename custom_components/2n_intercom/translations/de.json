@@ -263,6 +263,9 @@
     "image": {
       "last_ring": {
         "name": "Letztes Klingeln"
+      },
+      "last_access": {
+        "name": "Letzter Zutritt"
       }
     }
   },
