@@ -34,6 +34,16 @@ _LOGGER = logging.getLogger(__name__)
 
 API_TIMEOUT = 10
 RTSP_PATH = "h264_stream"
+# ONVIF media URL (Media2 GetStreamUri). On firmware 3.x the audio backchannel
+# is offered only here; the classic stream paths answer 551 to the ONVIF
+# backchannel Require header.
+RTSP_ONVIF_PATH = "onvif/media?transport=unicast&profile=profile_h264_hq"
+# Firmware 2.x has the same URL but names its profiles by UUID. This is the
+# token of PROFILE2 (H264), identical on two units with 2.43.1.56.3; the
+# firmware 3.x name answers 400 there.
+RTSP_ONVIF_PATH_FW2 = (
+    "onvif/media?transport=unicast&profile=2FF07D44-8FF7-4983-99CB-31AF589BFB3A"
+)
 CAMERA_CAPS_PATH = "/api/camera/caps"
 CAMERA_SNAPSHOT_PATH = "/api/camera/snapshot"
 PHONE_STATUS_PATH = "/api/phone/status"
@@ -2249,6 +2259,22 @@ class TwoNIntercomAPI:
             return 554
         return self.port
 
+    def get_rtsp_backchannel_endpoint(self) -> tuple[str, int, list[str]]:
+        """Return host, port and credential-free URLs to try for the backchannel.
+
+        The ONVIF media URLs come first because that is where the track is
+        offered; the classic stream path stays as a fallback.
+        """
+        rtsp_port = self._get_rtsp_port()
+        return (
+            self.host,
+            rtsp_port,
+            [
+                *self.get_rtsp_onvif_urls(),
+                f"rtsp://{self.host}:{rtsp_port}/{RTSP_PATH}",
+            ],
+        )
+
     def get_rtsp_url(self) -> str:
         """Return RTSP stream URL with masked credentials for logging."""
         rtsp_port = self._get_rtsp_port()
@@ -2270,6 +2296,29 @@ class TwoNIntercomAPI:
             f"rtsp://{quote(self.rtsp_username, safe='')}:"
             f"{quote(self.rtsp_password, safe='')}@"
             f"{self.host}:{rtsp_port}/{RTSP_PATH}"
+        )
+
+    def get_rtsp_onvif_urls(self) -> list[str]:
+        """Return the credential-free ONVIF media RTSP URLs (fw 3.x, then 2.x).
+
+        These are the URLs on which the device offers the audio backchannel.
+        """
+        base = f"rtsp://{self.host}:{self._get_rtsp_port()}"
+        return [f"{base}/{path}" for path in (RTSP_ONVIF_PATH, RTSP_ONVIF_PATH_FW2)]
+
+    def add_rtsp_credentials(self, url: str) -> str | None:
+        """Return a credential-free RTSP URL with the real credentials added.
+
+        Used for the ONVIF media URL that the backchannel probe found, as the
+        camera stream source for two-way audio. Returns ``None`` when no RTSP
+        credentials are configured.
+        """
+        if not self.rtsp_username or not self.rtsp_password:
+            return None
+        return (
+            f"rtsp://{quote(self.rtsp_username, safe='')}:"
+            f"{quote(self.rtsp_password, safe='')}@"
+            f"{url.removeprefix('rtsp://')}"
         )
 
 

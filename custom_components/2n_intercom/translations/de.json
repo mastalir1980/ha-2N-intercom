@@ -132,7 +132,8 @@
           "mjpeg_height": "MJPEG-Höhe (Pixel)",
           "mjpeg_fps": "MJPEG-Bildrate (fps)",
           "rtsp_username": "RTSP-Benutzername",
-          "rtsp_password": "RTSP-Passwort"
+          "rtsp_password": "RTSP-Passwort",
+          "camera_two_way_audio": "Zwei-Wege-Audio (Gegensprechen)"
         },
         "data_description": {
           "save_event_pictures": "JPEG-Bilder beim Klingeln sowie bei gewährtem oder verweigertem Zutritt unter Medien > Meine Medien > 2n_intercom speichern. Standardmäßig deaktiviert; Bilder können personenbezogene Daten enthalten.",
@@ -143,7 +144,8 @@
           "mjpeg_height": "Höhe des MJPEG-Streams vom Gerät (z. B. 480)",
           "mjpeg_fps": "Bilder pro Sekunde für den MJPEG-Stream (1-15)",
           "rtsp_username": "Optional — wird nur für den RTSP-(H.264)-Videostream verwendet. Das Konto legen Sie am Gerät unter Services > Streaming > RTSP Server > User Database an; das API-Konto funktioniert hier nicht. Leer lassen, um MJPEG statt RTSP zu verwenden.",
-          "rtsp_password": "Optional — Passwort des RTSP-Kontos. Es wird hier nie angezeigt: leer lassen, um das gespeicherte Passwort zu behalten. Zum vollständigen Entfernen der RTSP-Zugangsdaten auch den Benutzernamen leeren; ohne sie verwendet die Integration MJPEG."
+          "rtsp_password": "Optional — Passwort des RTSP-Kontos. Es wird hier nie angezeigt: leer lassen, um das gespeicherte Passwort zu behalten. Zum vollständigen Entfernen der RTSP-Zugangsdaten auch den Benutzernamen leeren; ohne sie verwendet die Integration MJPEG.",
+          "camera_two_way_audio": "Ermöglicht das Sprechen mit dem Besucher über die Mikrofontaste der Kamerakarte. Funktioniert nur, wenn die Live-Ansicht RTSP verwendet und die Sprechanlage einen Audio-Rückkanal anbietet; sonst bleibt die Option ohne Wirkung. Erfordert außerdem Home Assistant 2026.11 oder neuer mit aktivierter Vorschaufunktion \"Two-way audio\" (Einstellungen > System > Labs), einen WebRTC-Kamerastream und den Aufruf von Home Assistant über HTTPS."
         }
       },
       "relay": {
@@ -264,6 +266,11 @@
       "last_ring": {
         "name": "Letztes Klingeln"
       }
+    },
+    "media_player": {
+      "speaker": {
+        "name": "Lautsprecher"
+      }
     }
   },
   "exceptions": {
@@ -320,6 +327,21 @@
     },
     "grant_access_failed": {
       "message": "Zutrittsfreigabe am Zugangspunkt {access_point} fehlgeschlagen: {error}"
+    },
+    "speaker_auth_failed": {
+      "message": "Die Sprechanlage hat die RTSP-Zugangsdaten abgelehnt. Prüfe RTSP-Benutzername und -Passwort in den Optionen der Integration."
+    },
+    "speaker_backchannel_unsupported": {
+      "message": "Die Sprechanlage bietet in ihrem RTSP-Stream keinen Audio-Rückkanal an."
+    },
+    "speaker_connection_failed": {
+      "message": "Die RTSP-Audiositzung zur Sprechanlage konnte nicht geöffnet werden."
+    },
+    "speaker_media_failed": {
+      "message": "Das Medium konnte nicht zu Audio dekodiert werden."
+    },
+    "speaker_invalid_media": {
+      "message": "Auf der Sprechanlage können nur Medien von http- oder https-URLs und aus Medienquellen abgespielt werden."
     }
   },
   "services": {

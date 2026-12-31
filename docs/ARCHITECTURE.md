@@ -23,8 +23,10 @@ Diagramy (otevři v [excalidraw.com](https://excalidraw.com) nebo VS Code rozš�
 | `coordinator.py` | `TwoNIntercomCoordinator` (rozšiřuje `DataUpdateCoordinator`). Drží cache stavů, zpracovává log-události, řídí ring/motion detekci, background long-poll task. |
 | `api.py` | `TwoNIntercomAPI` – bezstavový HTTP klient. Parsování chyb 2N, kamera caps/transport, RTSP digest probe, řízení relé, snapshot. |
 | `entity.py` | Sdílená základní entita (`device_info`, `available`, `has_entity_name`). |
-| `camera.py` | `MjpegCamera` – live view (RTSP/MJPEG/JPEG snapshot stream). |
+| `camera.py` | `MjpegCamera` – live view (RTSP/MJPEG/JPEG snapshot stream); volitelně obousměrný zvuk (zdroj streamu = ONVIF media URL). |
 | `event_pictures.py` | Opt-in local-media JPEG history: executor-only file IO, shared 10-second capture throttle, retention and last-ring restore. |
+| `media_player.py` | Reproduktor interkomu – přehrává zvuk přes RTSP audio backchannel; vzniká jen když zařízení zpětný kanál nabízí. |
+| `backchannel.py` | RTSP klient zpětného zvukového kanálu (ONVIF backchannel, Digest, RTP G.711 po TCP). Bez importů z HA. |
 | `binary_sensor.py` | IO inputs, relay-active, motion; no doorbell binary sensor. |
 | `event.py` | Doorbell events (`EventDeviceClass.DOORBELL`) for HomeKit camera auto-linking. |
 | `switch.py` | Door relé – dynamicky objevené z `/api/switch/caps`. |
@@ -303,6 +305,41 @@ probe reuses the API session with a per-request `middlewares=()` override, so
 it sends no credentials and does not alter the session's normal auth path.
 RTSP remains the exception (credentials belong in the URI); its Digest probe
 uses a random client nonce and rejects quotes, CR and LF in usernames or realms.
+
+## Reproduktor (RTSP audio backchannel)
+
+Platforma `media_player` se přidá, jen když jsou v `entry.options` RTSP
+přihlašovací údaje. Při setupu se zeptá sdílené sondy
+`coordinator.backchannel_probe` (`BackchannelProbe` v `backchannel.py`): ta
+pošle `DESCRIBE` s hlavičkou `Require: www.onvif.org/ver20/backchannel` na
+kandidátní URL (ONVIF media URL, pak `/h264_stream`) a výsledek si pamatuje do
+dalšího setupu. Entita vznikne jen tehdy, když SDP obsahuje `sendonly` audio
+track s PCMU/PCMA. Stav koordinátoru to neovlivňuje.
+
+## Obousměrný zvuk kamery (live talk)
+
+Volba `camera_two_way_audio` v `entry.options` (chování, ne identita spojení),
+výchozí vypnuto. `camera.py::async_two_way_audio_available` při setupu
+platformy vyhodnotí: volba zapnutá → HA má `CameraEntityCapabilities`
+(import je hlídaný, na HA starším než 2026.11 je `None`) → vybraný transport
+je RTSP → sdílená sonda našla zpětný kanál na ONVIF media URL. Když vše platí,
+kamera nastaví `_attr_camera_entity_capabilities` s `two_way_audio=True` a
+`stream_source()` vrací ONVIF media URL místo `/h264_stream`. V ostatních
+případech se kamera chová jako dřív (atribut capabilities se vůbec nenastaví).
+Kamera i reproduktor čtou tutéž sondu, takže setup stojí jedno `DESCRIBE`
+kolo; resolver transportu ani MJPEG cesta se nemění. Zvuk z mikrofonu posílá
+Home Assistant (WebRTC/go2rtc), integrace žádný vlastní RTSP session
+neotevírá.
+
+`play_media`: médium se převede na URL (media source, TTS, relativní cesta),
+povolené je jen `http`/`https`. Pak `DESCRIBE` → start ffmpeg (HA binárka,
+`-protocol_whitelist http,https,tcp,tls,crypto`, výstup raw G.711 8 kHz mono)
+a čekání na první rámec → `SETUP` + `PLAY`. Služba se vrátí, jakmile hraje;
+zbytek běží v background tasku config entry, který čte výstup ffmpeg po
+rámcích (zpětný tlak, žádné bufferování celého souboru). Chyby před startem
+jdou volajícímu jako přeložená `HomeAssistantError`, chyby během přehrávání
+se zalogují a entita se vrátí do `idle`. Úklid (TEARDOWN, ukončení ffmpeg)
+nezávisí na tom, jestli task stihl naběhnout. Protokol: `docs/API_REFERENCE.md`.
 
 ---
 
