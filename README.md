@@ -718,11 +718,66 @@ automation:
 
 A ready-to-use blueprint is included at [`blueprints/doorbell_notification_answer_hangup.yaml`](blueprints/doorbell_notification_answer_hangup.yaml). Select the doorbell **event** entity and a mobile notification service. It sends a camera snapshot and action buttons to answer or hang up the call. The enabled camera and call-state sensor are found on the event entity's device, so renamed entity IDs and multiple intercoms are supported. Enable both entities before using the blueprint.
 
+Set the optional **Door relay** (`unlock_entity`) to a 2N switch on the same intercom to add an **Unlock** button. Leave it empty to keep just **Answer** and **Hang Up**. Unlock uses `switch.turn_on`; it needs no directory user or additional privilege beyond normal relay control. If the selected relay belongs to another intercom, the automation stops with an error before sending the notification.
+
+The automation waits **30 seconds** for a button tap. Unlock is unique to that run, so an old notification or one from another intercom cannot unlock this door. **Security:** Unlock requests device authentication on iOS. Other platforms may not ask, so only enable it for trusted phones.
+
 To import:
 
 1. Copy the YAML file into your `config/blueprints/automation/2n_intercom/` directory
 2. Reload automations
-3. Create a new automation from the blueprint and select your doorbell event and notification service. Existing automations must reselect the event entity after upgrading
+3. Create a new automation from the blueprint and select your doorbell event and notification service. Existing automations that already use the event entity need no changes; reselect the event entity only if migrating from before v1.5.0.
+
+### Dashboard card for a ringing call
+
+Add this as a manual dashboard card. Replace the call-state sensor, camera,
+relay switch, and config entry ID with those of the same intercom. The card is
+only visible while the sensor reports `ringing`. Answer and Hang up act on the
+active call; the dashboard's Unlock button asks for confirmation before turning
+on the relay. This is separate from the mobile notification's 30-second wait
+and device authentication.
+
+```yaml
+type: conditional
+conditions:
+  - condition: state
+    entity: sensor.home_intercom_call_state
+    state: ringing
+card:
+  type: vertical-stack
+  cards:
+    - type: picture-entity
+      entity: camera.home_intercom_camera
+    - type: horizontal-stack
+      cards:
+        - type: button
+          name: Answer
+          icon: mdi:phone
+          tap_action:
+            action: perform-action
+            perform_action: 2n_intercom.answer_call
+            data:
+              config_entry_id: "0123456789abcdef0123456789abcdef"
+        - type: button
+          name: Unlock
+          icon: mdi:lock-open
+          tap_action:
+            action: perform-action
+            perform_action: switch.turn_on
+            target:
+              entity_id: switch.home_intercom_relay_1
+            confirmation:
+              text: Unlock the door?
+        - type: button
+          name: Hang up
+          icon: mdi:phone-hangup
+          tap_action:
+            action: perform-action
+            perform_action: 2n_intercom.hangup_call
+            data:
+              config_entry_id: "0123456789abcdef0123456789abcdef"
+              reason: rejected
+```
 
 ### Filter a doorbell ring by call-button number
 
