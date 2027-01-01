@@ -6,7 +6,9 @@ import json
 import re
 import unittest
 
-from _stubs import INTEGRATION_DIR, load_module
+import yaml
+
+from _stubs import INTEGRATION_DIR, REPO_ROOT, load_module
 
 
 def _load(name: str) -> dict:
@@ -124,6 +126,7 @@ class TranslationConsistencyTests(unittest.TestCase):
             used,
             {
                 "grant_access_no_user",
+                "grant_access_user_not_allowed",
                 "grant_access_invalid_access_point",
                 "grant_access_denied",
                 "grant_access_unauthorized",
@@ -149,6 +152,28 @@ class TranslationConsistencyTests(unittest.TestCase):
                     "grant_access_user",
                     data["options"]["step"]["device"]["data"],
                 )
+
+    def test_grant_access_override_error_and_service_descriptions(self) -> None:
+        key = "grant_access_user_not_allowed"
+        for lang, data in {"strings": self.strings, **self.languages}.items():
+            with self.subTest(lang=lang):
+                message = data["exceptions"][key]["message"]
+                self.assertTrue(message.strip())
+                self.assertNotIn("{", message)
+                if lang in ("de", "cs"):
+                    self.assertNotEqual(message, self.strings["exceptions"][key]["message"])
+
+        services = yaml.safe_load(
+            (INTEGRATION_DIR / "services.yaml").read_text(encoding="utf-8")
+        )
+        description = services["grant_access"]["description"]
+        self.assertEqual(description, self.strings["services"]["grant_access"]["description"])
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        section = readme.split("### Grant access vs. switch entities", 1)[1].split("\n## ", 1)[0]
+        for text in (description, section):
+            self.assertIn("Home Assistant user ID", text)
+            self.assertIn("when no default is configured", text)
+            self.assertIn("A script started by a non-admin", text)
 
     def test_icons_cover_new_entities_and_services(self) -> None:
         icons = _load("icons.json")

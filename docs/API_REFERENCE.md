@@ -166,6 +166,10 @@ adresáře = jeden WARNING na dotaz a přeložená chyba `directory_unavailable`
 která formulář neblokuje; neznámé uložené uuid zůstává na výběr. Volání adresáře
 z koordinátoru se chovají jako dřív (best effort).
 
+Home Assistant checks who may override the configured directory user before
+calling `/api/accesspoint/grantaccess`. This is separate from the device's
+HTTP API privileges; see [Grant access vs. switch entities](../README.md#grant-access-vs-switch-entities).
+
 ## Firmware update (aktualizace firmwaru z 2N update serveru)
 
 Zjištěno v TASK-50 (spike) na fw 3.x: z JavaScriptu obou webových rozhraní

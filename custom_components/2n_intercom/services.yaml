@@ -45,7 +45,11 @@ hangup_call:
 
 grant_access:
   name: Grant access
-  description: Open an access point through the 2N access control on behalf of a directory user. The user's access rights apply and the access is recorded in the device log.
+  description: >-
+    Open an access point through the 2N access control on behalf of a directory user.
+    The user's access rights apply and the access is recorded in the device log, unlike switching a relay directly.
+    Only Home Assistant administrators or calls without a Home Assistant user ID may use a different directory user or specify one when no default is configured.
+    A script started by a non-admin keeps that user's permissions.
   fields:
     config_entry_id:
       name: Config entry ID

@@ -217,8 +217,11 @@ Recommended pattern: pair `hangup_call` with the call-state sensor's `active_ses
 
 `2n_intercom.grant_access` uses the device's access control, not direct relay
 control. Pass `access_point: 0` for entry (default) or `1` for exit, and a
-directory `user` UUID, or configure **Default user for grant access**. The access
-point must be enabled, the user must have access rights and the HTTP API account
+directory `user` UUID, or configure **Default user for grant access**. Only
+Home Assistant administrators and calls without a Home Assistant user ID can
+use a different directory user or supply one if there is no default. See
+[Grant access vs. switch entities](README.md#grant-access-vs-switch-entities).
+The access point must be enabled, the user must have access rights and the HTTP API account
 needs **Access Control - Control** (separate from switch/cover permission).
 Missing users and device denials raise errors; the service does not report a
 denied access attempt as success.

@@ -329,6 +329,9 @@
     "grant_access_no_user": {
       "message": "No user for grant access. Pass user in the service call or set a default user in the integration options."
     },
+    "grant_access_user_not_allowed": {
+      "message": "Only Home Assistant administrators or calls without a Home Assistant user ID may grant access as a directory user other than the configured default."
+    },
     "grant_access_invalid_access_point": {
       "message": "Invalid access point {access_point}. Use 0 (entry) or 1 (exit)."
     },
@@ -383,7 +386,7 @@
     },
     "grant_access": {
       "name": "Grant access",
-      "description": "Open an access point through the 2N access control on behalf of a directory user. The user's access rights apply and the access is recorded in the device log, unlike switching a relay directly.",
+      "description": "Open an access point through the 2N access control on behalf of a directory user. The user's access rights apply and the access is recorded in the device log, unlike switching a relay directly. Only Home Assistant administrators or calls without a Home Assistant user ID may use a different directory user or specify one when no default is configured. A script started by a non-admin keeps that user's permissions.",
       "fields": {
         "config_entry_id": {
           "name": "Config entry ID",
