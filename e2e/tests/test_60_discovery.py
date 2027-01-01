@@ -5,6 +5,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
+from e2elib.twon import SsdpDescriptionNotFound
+
 
 def test_ssdp_identity_matches_manifest_and_device(twon):
     manifest_path = (
@@ -12,7 +16,10 @@ def test_ssdp_identity_matches_manifest_and_device(twon):
         / "custom_components" / "2n_intercom" / "manifest.json"
     )
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    description = twon.ssdp_description()
+    try:
+        description = twon.ssdp_description()
+    except SsdpDescriptionNotFound as exc:
+        pytest.skip(f"{exc}; firmware without SSDP (such as 2N OS 4.0) is supported")
     manufacturers = {matcher["manufacturer"] for matcher in manifest["ssdp"]}
     assert description["manufacturer"] in manufacturers, (
         "device SSDP manufacturer does not match the HA discovery matcher"

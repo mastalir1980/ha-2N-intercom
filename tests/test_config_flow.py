@@ -244,7 +244,7 @@ def _install_homeassistant_stubs() -> None:
     helpers.selector = selector_module
     helpers.config_validation = cv_module
 
-    ensure_package("homeassistant.helpers.service_info")
+    service_info = ensure_package("homeassistant.helpers.service_info")
     ssdp_module = types.ModuleType("homeassistant.helpers.service_info.ssdp")
 
     class SsdpServiceInfo:
@@ -257,7 +257,22 @@ def _install_homeassistant_stubs() -> None:
     ssdp_module.ATTR_UPNP_PRESENTATION_URL = "presentationURL"
     ssdp_module.ATTR_UPNP_SERIAL = "serialNumber"
     sys.modules["homeassistant.helpers.service_info.ssdp"] = ssdp_module
-    helpers.service_info = ssdp_module
+    service_info.ssdp = ssdp_module
+
+    zeroconf_module = types.ModuleType("homeassistant.helpers.service_info.zeroconf")
+
+    class ZeroconfServiceInfo:
+        def __init__(self, *, host, name, type, port, properties):
+            self.host = host
+            self.name = name
+            self.type = type
+            self.port = port
+            self.properties = properties
+
+    zeroconf_module.ZeroconfServiceInfo = ZeroconfServiceInfo
+    sys.modules["homeassistant.helpers.service_info.zeroconf"] = zeroconf_module
+    service_info.zeroconf = zeroconf_module
+    helpers.service_info = service_info
 
 
 def load_config_flow_module():
@@ -1783,6 +1798,163 @@ class ConfigFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(hass.config_entries.update_calls, [])
         self.assertEqual(hass.config_entries.reload_calls, [])
         self.assertEqual(FakeAPI.instances, [])
+
+    # --- mDNS discovery ---
+
+    def _make_zeroconf_info(
+        self, *, transport="http", host="192.0.2.60", sn="7C1EB3000000",
+    ):
+        service_type = f"_vapix-{transport}._tcp.local."
+        return self.config_flow_module.ZeroconfServiceInfo(
+            host=host,
+            name=f"2N Test Intercom.{service_type}",
+            type=service_type,
+            port=80 if transport == "http" else 443,
+            properties={"sn": sn} if sn is not None else {},
+        )
+
+    def test_zeroconf_manifest_limits_both_services_by_mac_prefix(self) -> None:
+        manifest_path = REPO_ROOT / "custom_components" / "2n_intercom" / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(manifest["zeroconf"], [
+            {"type": "_vapix-http._tcp.local.", "properties": {"sn": "7c1eb3*"}},
+            {"type": "_vapix-https._tcp.local.", "properties": {"sn": "7c1eb3*"}},
+        ])
+        self.assertEqual(manifest["ssdp"], [{"manufacturer": "2N, part of Axis group"}])
+
+    async def test_zeroconf_prefills_host_and_instance_name(self) -> None:
+        for transport in ("http", "https"):
+            with self.subTest(transport=transport):
+                flow = self._make_flow()
+                result = await flow.async_step_zeroconf(
+                    self._make_zeroconf_info(transport=transport)
+                )
+                self.assertEqual(result["type"], "form")
+                self.assertEqual(result["step_id"], "user")
+                self.assertEqual(_form_default(result, "host"), "192.0.2.60")
+                self.assertEqual(flow.context["title_placeholders"], {
+                    "name": "2N Test Intercom", "host": "192.0.2.60",
+                })
+                result = await flow.async_step_user({
+                    "host": "192.0.2.60", "username": "user", "password": "secret",
+                })
+                self.assertEqual(result["step_id"], "device")
+                self.assertEqual(_form_default(result, "name"), "2N Test Intercom")
+                self.assertEqual((flow._data["protocol"], flow._data["port"]), ("https", 443))
+
+    async def test_zeroconf_aborts_for_missing_or_malformed_sn(self) -> None:
+        for sn in (None, "", "7C1EB300000", "7C1EB300000Z", "7C:1E:B3:00:00:00", 123456789012):
+            with self.subTest(sn=sn):
+                flow = self._make_flow()
+                result = await flow.async_step_zeroconf(self._make_zeroconf_info(sn=sn))
+                self.assertEqual((result["type"], result["reason"]), ("abort", "no_mac"))
+                self.assertEqual(flow.hass.config_entries.update_calls, [])
+        self.assertEqual(FakeAPI.instances, [])
+
+    async def test_discovery_deduplicates_zeroconf_services_and_ssdp(self) -> None:
+        announcements = {
+            "http": ("zeroconf", self._make_zeroconf_info(sn="7c1eb3000000")),
+            "https": ("zeroconf", self._make_zeroconf_info(transport="https")),
+            "ssdp": ("ssdp", self._make_ssdp_info(mac="7c-1e-b3-00-00-00")),
+        }
+
+        class AbortFlow(Exception):
+            pass
+
+        for first in announcements:
+            with self.subTest(first=first):
+                active_ids = set()
+
+                async def set_unique_id(mac, *, raise_on_progress=True):
+                    # Model HA's cross-source async_set_unique_id guard.
+                    if mac in active_ids and raise_on_progress:
+                        raise AbortFlow("already_in_progress")
+                    active_ids.add(mac)
+
+                for key in (first, *(key for key in announcements if key != first)):
+                    source, info = announcements[key]
+                    flow = self._make_flow()
+                    flow.context["source"] = source
+                    step = getattr(flow, f"async_step_{source}")
+                    with patch.object(flow, "async_set_unique_id", side_effect=set_unique_id):
+                        if key == first:
+                            self.assertEqual((await step(info))["step_id"], "user")
+                        else:
+                            with self.assertRaisesRegex(AbortFlow, "^already_in_progress$"):
+                                await step(info)
+                self.assertEqual(active_ids, {"7C1EB3000000"})
+
+    async def test_zeroconf_verifies_new_host_before_reloading_once(self) -> None:
+        entry = self._make_ssdp_entry()
+        old_data = dict(entry.data)
+        hass = FakeHass([entry])
+        both_started = asyncio.Event()
+        started = 0
+
+        async def lookup(*, log_errors):
+            nonlocal started
+            self.assertFalse(log_errors)
+            self.assertEqual(entry.data, old_data)
+            self.assertEqual(hass.config_entries.reload_calls, [])
+            started += 1
+            if started == 2:
+                both_started.set()
+            await both_started.wait()
+            return {"macAddr": "7c:1e:b3:00:00:00", "serialNumber": "SN-123456"}
+
+        with (
+            patch.object(FakeAPI, "async_get_system_info", side_effect=lookup),
+            self.assertLogs(self.config_flow_module._LOGGER, level="INFO") as logs,
+        ):
+            results = await asyncio.wait_for(asyncio.gather(*(
+                self._make_flow(hass).async_step_zeroconf(self._make_zeroconf_info(transport=transport))
+                for transport in ("http", "https")
+            )), timeout=1)
+
+        self.assertEqual([result["reason"] for result in results], ["already_configured"] * 2)
+        self.assertEqual(entry.data, {**old_data, "host": "192.0.2.60"})
+        self.assertEqual(hass.config_entries.update_calls, [(entry.entry_id, entry.data)])
+        self.assertEqual(hass.config_entries.scheduled_reload_calls, [entry.entry_id])
+        self.assertEqual(hass.config_entries.reload_calls, [entry.entry_id])
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn("(mDNS); updating the entry", logs.records[0].getMessage())
+        self.assertEqual(len(FakeAPI.instances), 2)
+        for api in FakeAPI.instances:
+            self.assertEqual((api.host, api.port, api.protocol), ("192.0.2.60", 8443, "https"))
+            self.assertTrue(api.closed)
+
+    async def test_discovery_shares_failed_verification_warning_per_host(self) -> None:
+        entry = self._make_ssdp_entry()
+        old_data = dict(entry.data)
+        hass = FakeHass([entry])
+        lookup = AsyncMock(side_effect=[
+            {"macAddr": "7C1EB3000001", "serialNumber": "SN-123456"},
+            {"macAddr": "7C1EB3000000", "serialNumber": "SN-OTHER"},
+            {"macAddr": "7C1EB3000000", "serialNumber": "SN-OTHER"},
+            self.config_flow_module.TwoNConnectionError(),
+        ])
+        with (
+            patch.object(FakeAPI, "async_get_system_info", lookup),
+            self.assertLogs(self.config_flow_module._LOGGER, level="WARNING") as logs,
+        ):
+            for transport, host in (
+                ("http", "192.0.2.60"), ("https", "192.0.2.60"), ("http", "192.0.2.61"),
+            ):
+                result = await self._make_flow(hass).async_step_zeroconf(
+                    self._make_zeroconf_info(transport=transport, host=host)
+                )
+                self.assertEqual(result["reason"], "already_configured")
+            result = await self._make_flow(hass).async_step_ssdp(self._make_ssdp_info())
+        self.assertEqual(result["reason"], "already_configured")
+        self.assertEqual(entry.data, old_data)
+        self.assertEqual(hass.config_entries.update_calls, [])
+        self.assertEqual(hass.config_entries.reload_calls, [])
+        self.assertEqual(lookup.await_count, 4)
+        self.assertEqual([record.getMessage() for record in logs.records], [
+            f"Ignoring mDNS address change for 2N intercom Front door to {host}: "
+            "device identity could not be verified"
+            for host in ("192.0.2.60", "192.0.2.61")
+        ])
 
 
 class OptionsFlowTests(unittest.IsolatedAsyncioTestCase):

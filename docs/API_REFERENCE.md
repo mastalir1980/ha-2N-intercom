@@ -50,6 +50,18 @@ The integration does not call device firmware endpoints (`/api/firmware`,
 `/api/firmware/apply`, `/api/firmware/reject`, `/api/autoupdate/*`).
 The read-only update entity uses the public catalog described in *Firmware update*.
 
+### Network discovery
+
+Older firmware offers SSDP and serves `/ssdp_server/description.xml`; the
+description's `serialNumber` field contains the MAC, not the API serial number.
+2N OS 4.0 no longer answers SSDP, and that endpoint returns HTTP 404. Instead,
+the device announces `_vapix-http._tcp.local.` and `_vapix-https._tcp.local.`
+over mDNS (Zeroconf), with the MAC in TXT `sn`. The integration matches the
+`7C:1E:B3` MAC prefix for mDNS. Home Assistant must receive multicast from the
+device's network for automatic discovery. Before changing the address of a
+configured entry, the integration checks identity using `/api/system/info`
+at the new address.
+
 ### IO input ports
 
 Input discovery uses every port with `type=input` in `/api/io/caps` that is
