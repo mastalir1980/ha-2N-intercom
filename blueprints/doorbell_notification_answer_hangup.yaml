@@ -2,8 +2,8 @@ blueprint:
   name: 2N Intercom — Doorbell notification with answer/hangup
   description: >
     Sends a mobile notification when the 2N doorbell rings.
-    The notification includes a camera snapshot and two action buttons:
-    Answer (picks up the call) and Hang Up (rejects the call).
+    The notification includes a camera snapshot and buttons to Answer or Hang Up.
+    Select a door relay to add an Unlock button.
     Enable the camera and call state sensor on the same intercom device.
     Their entity IDs can be renamed; they are discovered from the device.
   domain: automation
@@ -33,6 +33,15 @@ blueprint:
       default: "Someone is at the door"
       selector:
         text: {}
+    unlock_entity:
+      name: Door relay
+      description: Optional relay switch on the same intercom. Leave empty to hide Unlock.
+      default: ""
+      selector:
+        entity:
+          filter:
+            - domain: switch
+              integration: 2n_intercom
 
 trigger:
   - platform: state
@@ -51,10 +60,19 @@ condition:
 
 action:
   - variables:
+      unlock_entity: !input unlock_entity
       intercom_entities: >
         {{ device_entities(device_id(trigger.entity_id))
            | select('in', integration_entities('2n_intercom')) | list }}
       config_entry: "{{ config_entry_id(trigger.entity_id) }}"
+  - if:
+      - condition: template
+        value_template: >
+          {{ unlock_entity != '' and
+             (not unlock_entity.startswith('switch.') or unlock_entity not in intercom_entities) }}
+    then:
+      - stop: "The selected Door relay must be a 2N switch on the intercom device that rang."
+        error: true
   - variables:
       call_state_entities: >
         {{ expand(intercom_entities)
@@ -75,17 +93,21 @@ action:
   - variables:
       session_id: >
         {{ state_attr(call_state_entities | first, 'active_session_id') }}
+      unlock_action: "{{ 'UNLOCK_' ~ context.id }}"
+      notification_actions: >
+        {{ [
+             {'action': 'ANSWER_CALL', 'title': 'Answer'},
+             {'action': 'HANGUP_CALL', 'title': 'Hang Up'},
+           ] + ([
+             {'action': unlock_action, 'title': 'Unlock', 'authenticationRequired': true},
+           ] if unlock_entity != '' else []) }}
   - service: !input notify_service
     data:
       title: !input notification_title
       message: !input notification_message
       data:
         image: "/api/camera_proxy/{{ camera_entities | first }}"
-        actions:
-          - action: ANSWER_CALL
-            title: "Answer"
-          - action: HANGUP_CALL
-            title: "Hang Up"
+        actions: "{{ notification_actions }}"
   - wait_for_trigger:
       - platform: event
         event_type: mobile_app_notification_action
@@ -95,6 +117,11 @@ action:
         event_type: mobile_app_notification_action
         event_data:
           action: HANGUP_CALL
+      - platform: event
+        enabled: "{{ unlock_entity != '' }}"
+        event_type: mobile_app_notification_action
+        event_data:
+          action: "{{ unlock_action }}"
     timeout: "00:00:30"
     continue_on_timeout: true
   - choose:
@@ -115,5 +142,15 @@ action:
               config_entry_id: "{{ config_entry }}"
               session_id: "{{ session_id }}"
               reason: rejected
+      - conditions:
+          - condition: template
+            # HA sets remaining to zero on timeout, even if an event raced it.
+            value_template: >
+              {{ unlock_entity != '' and wait.trigger and wait.remaining > 0
+                 and wait.trigger.event.data.action == unlock_action }}
+        sequence:
+          - service: switch.turn_on
+            target:
+              entity_id: "{{ unlock_entity }}"
 
 mode: single

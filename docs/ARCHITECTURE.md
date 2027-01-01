@@ -295,6 +295,8 @@ Detaily endpointů: [`API_REFERENCE.md`](API_REFERENCE.md).
   HomeKit links must use the event entity instead. The notification blueprint
   discovers the active call-state sensor and camera on the triggering device,
   independent of entity names, and pins services to that config entry/session.
+  Its optional Unlock action targets a relay switch on that same device and
+  matches a notification action scoped to the current run's 30-second wait.
 - `active_session_id` se drží jako zdroj pro `answer_call` / `hangup_call`,
   ale služby si pro jistotu dotáhnou *živý* `call/status` ze zařízení.
 

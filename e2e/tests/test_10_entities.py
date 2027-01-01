@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import time
 
@@ -176,6 +177,27 @@ def test_relay_switch_and_cover_entities_match_device_caps(registry, entry, twon
         )
         for entity in entities.values():
             assert entity["entity_id"].startswith(f"{platform}.")
+
+
+def test_doorbell_unlock_relays_resolve_on_same_device(ha, registry, entry, twon):
+    """Check the blueprint's same-device lookup against real 2N relay capabilities."""
+    doorbell = find_by_suffix(registry, entry["entry_id"], "doorbell_event")
+    assert doorbell is not None, "doorbell event entity was not created"
+    device_relays = {cap["switch"] for cap in twon.switch_caps() if cap.get("enabled")}
+    relay_switches = _relay_entities(registry, entry["entry_id"])
+    expected = {
+        relay["entity_id"]
+        for number, relay in relay_switches.items()
+        if number in device_relays and not relay.get("disabled_by")
+    }
+    # Use the same registry lookup as the blueprint without sending a notification or switching a relay.
+    doorbell_id = doorbell["entity_id"]
+    device_entities = set(json.loads(ha.template(
+        "{{ device_entities(device_id(" + json.dumps(doorbell_id) + "))"
+        " | select('in', integration_entities('2n_intercom')) | list | to_json }}"
+    )))
+    assert doorbell_id in device_entities, "could not resolve the doorbell's 2N device"
+    assert expected <= device_entities, f"relays not on the doorbell device: {expected - device_entities}"
 
 
 def test_switch_state_matches_device(ha, registry, entry, twon):
