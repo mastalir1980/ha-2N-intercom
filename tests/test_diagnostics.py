@@ -186,6 +186,8 @@ class FakeCoordinator:
         self.last_motion_time = None
         self.log_caps = None
         self.subscribed_log_events = ()
+        self.log_resubscriptions = 0
+        self.last_log_failure_kind = None
         self.last_access_event = None
         self.bus_event_types = []
         self.bus_events_fired = {}
@@ -536,6 +538,8 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         coordinator.log_caps = frozenset({"CardEntered", "CallStateChanged"})
         coordinator.subscribed_log_events = ("CallStateChanged", "CardEntered")
         coordinator.api.device_success_counts["/api/log/pull"] = 4
+        coordinator.log_resubscriptions = 2
+        coordinator.last_log_failure_kind = "device_error"
         coordinator.last_access_event = coordinator_module.AccessEvent(
             event_type="CardEntered",
             timestamp=datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc),
@@ -564,6 +568,8 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(access["log_caps_events"], ["CallStateChanged", "CardEntered"])
         self.assertEqual(access["subscribed_events"], ["CallStateChanged", "CardEntered"])
         self.assertEqual(access["successful_log_pulls"], 4)
+        self.assertEqual(access["log_resubscriptions"], 2)
+        self.assertEqual(access["last_log_failure_kind"], "device_error")
         event = access["last_access_event"]
         self.assertEqual(event["event_type"], "CardEntered")
         self.assertTrue(event["granted"])

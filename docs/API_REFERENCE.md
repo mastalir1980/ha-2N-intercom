@@ -43,7 +43,7 @@ unchanged.
 | `/api/camera/caps` | GET | `async_get_camera_caps` | rozlišení JPEG, zdroje (internal/external); zároveň detekce kamery: chyba `code 1` nebo úspěch bez rozlišení a zdrojů = zařízení nemá kameru (žádná entita `camera`/`image`, žádné nastavení kamery ve flow). Timeout, HTTP chyba nebo jiný 2N kód = neznámo, nic se nemění |
 | `/api/camera/snapshot` | GET | `async_get_snapshot` / MJPEG | `source`, `width`, `height`, (`fps` for MJPEG); snapshot sizes map to supported JPEG resolutions from `camera/caps` |
 | `/api/log/caps` | GET | `async_get_log_caps` | `events` = supported events; used for access entity discovery and to filter every subscribed event when non-empty |
-| `/api/log/subscribe` | GET | `async_subscribe_log` | `filter` = seznam událostí → vrací `id` |
+| `/api/log/subscribe` | GET | `async_subscribe_log` | `filter` = event list; optional `include=-t` = last `t` seconds, then live events; returns `id` |
 | `/api/log/pull` | GET | `async_pull_log` | `id`, `timeout` (long-poll, server blokuje) |
 | `/api/log/unsubscribe` | GET | `async_unsubscribe_log` | `id` |
 
@@ -102,6 +102,23 @@ the legacy base/motion subscription continues without access events.
 
 The device rejects the whole filter with code 12 if any event is unsupported, so every event (including base and motion events) is checked against non-empty `/api/log/caps`; unknown or empty caps retain the legacy base/motion list.
 
+A failed pull (including HTTP 401 or code 12 for an invalid subscription ID)
+ends the current subscription; an empty successful pull does not. The listener
+unsubscribes on a best-effort basis and retries immediately, then backs off from
+5 seconds to at most 60 seconds on repeated failures. Only a successful pull
+resets the backoff. The first subscription requests new events only.
+
+After a failure, the listener requests `include=-t`: elapsed time since the last
+successful pull (or since the listener started if none succeeded), rounded up to
+whole seconds, plus 5 seconds, capped at 30 seconds. If the device rejects
+history, the listener retries without `include`. It processes events in device
+order and skips events whose `(id, utcTime, event name)` it already saw in its
+recent-event cache. Events outside the window or across a Home Assistant restart
+are not recovered.
+A caught-up access image is taken when the event is processed, not when it was
+logged. Diagnostics under `access_control` report the resubscription count and
+the last failure category without raw data.
+
 Mapování událost → akce koordinátoru:
 
 | Událost | Akce | `2n_intercom_event` type |
@@ -151,6 +168,8 @@ independently of the doorbell option.
 the credential is known to the intercom, not whether access was allowed.
 The bus and entity keep the existing `granted` value for these events; use
 `user_authenticated` or `user_rejected` for the device's access decision.
+Presenting a QR code logs `CodeScanned` before `CodeEntered`. The integration
+does not subscribe to `CodeScanned`; `CodeEntered` already carries the result.
 
 Jména uživatelů: z parametru `name` události, jinak z cache `dir/query` (klíč =
 uuid malými písmeny; dir/query vrací uuid velkými, log události malými). Neznámé

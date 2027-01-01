@@ -1056,6 +1056,12 @@ class CallControlApiTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
+    async def test_log_subscription_requests_recent_history_only_when_specified(self) -> None:
+        api = self._make_api({"success": True, "result": {"id": 99}})
+
+        self.assertEqual(await api.async_subscribe_log(["CallStateChanged"], include_seconds=30), 99)
+        self.assertEqual(api.requests[0]["params"], {"filter": "CallStateChanged", "include": -30})
+
     async def test_unsubscribe_log_sends_id_and_returns_success(self) -> None:
         api = self._make_api({"success": True})
 
@@ -2343,6 +2349,16 @@ class AdditionalApiMethodTests(unittest.IsolatedAsyncioTestCase):
         result = await api.async_subscribe_log(["CallStateChanged"])
         self.assertIsNone(result)
 
+    async def test_log_subscription_surfaces_history_rejection(self) -> None:
+        for status in (200, 400):
+            with self.subTest(status=status):
+                api = self._make_api({
+                    "success": False,
+                    "error": {"code": 12, "param": "include"},
+                }, status=status)
+                with self.assertRaises(self.api_module.TwoNLogIncludeRejectedError):
+                    await api.async_subscribe_log(["CallStateChanged"], include_seconds=30)
+
     async def test_subscribe_log_non_dict_result(self) -> None:
         api = self._make_api({"success": True, "result": "bad"})
         result = await api.async_subscribe_log(["CallStateChanged"])
@@ -2356,10 +2372,11 @@ class AdditionalApiMethodTests(unittest.IsolatedAsyncioTestCase):
     async def test_pull_log_failure(self) -> None:
         api = self._make_api({
             "success": False,
-            "error": {"code": 8, "description": "auth"},
+            "error": {"code": 12, "param": "id", "description": "invalid subscription id"},
         })
-        result = await api.async_pull_log(99)
-        self.assertEqual(result, [])
+        with self.assertRaises(self.api_module.TwoNLogPullError) as raised:
+            await api.async_pull_log(99)
+        self.assertEqual(raised.exception.kind, "device_error")
         self.assertNotIn("/api/log/pull", api.device_success_counts)
 
     async def test_empty_log_pull_still_counts_as_success(self) -> None:
@@ -2367,15 +2384,33 @@ class AdditionalApiMethodTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await api.async_pull_log(99), [])
         self.assertEqual(api.device_success_counts["/api/log/pull"], 1)
 
-    async def test_pull_log_non_dict(self) -> None:
-        api = self._make_api("not a dict")
-        result = await api.async_pull_log(99)
-        self.assertEqual(result, [])
+    async def test_pull_log_malformed_envelopes(self) -> None:
+        for payload in (
+            "not a dict",
+            {"result": {"events": []}},
+            {"success": True},
+            {"success": True, "result": "bad"},
+            {"success": True, "result": {}},
+            {"success": True, "result": {"events": "bad"}},
+        ):
+            with self.subTest(payload=payload):
+                api = self._make_api(payload)
+                with self.assertRaises(self.api_module.TwoNLogPullError) as raised:
+                    await api.async_pull_log(99)
+                self.assertEqual(raised.exception.kind, "malformed")
+                self.assertNotIn("/api/log/pull", api.device_success_counts)
 
-    async def test_pull_log_non_dict_result(self) -> None:
-        api = self._make_api({"success": True, "result": "bad"})
-        result = await api.async_pull_log(99)
-        self.assertEqual(result, [])
+    async def test_pull_log_invalid_json(self) -> None:
+        import aiohttp
+
+        for error in (ValueError("not JSON"), aiohttp.ContentTypeError()):
+            with self.subTest(error=type(error)):
+                api = self._make_api()
+                api.response.json = AsyncMock(side_effect=error)
+                with self.assertRaises(self.api_module.TwoNLogPullError) as raised:
+                    await api.async_pull_log(99)
+                self.assertEqual(raised.exception.kind, "malformed")
+                self.assertNotIn("/api/log/pull", api.device_success_counts)
 
     async def test_pull_log_filters_non_dict_events(self) -> None:
         api = self._make_api({
@@ -3068,19 +3103,25 @@ class ExceptionHandlingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_pull_log_timeout(self) -> None:
         api = self._make_failing_api(TimeoutError)
-        result = await api.async_pull_log(99)
-        self.assertEqual(result, [])
+        with self.assertRaises(self.api_module.TwoNLogPullError) as raised:
+            await api.async_pull_log(99)
+        self.assertEqual(raised.exception.kind, "timeout")
+        self.assertNotIn("/api/log/pull", api.device_success_counts)
 
     async def test_pull_log_client_error(self) -> None:
         import aiohttp
         api = self._make_failing_api(aiohttp.ClientError)
-        result = await api.async_pull_log(99)
-        self.assertEqual(result, [])
+        with self.assertRaises(self.api_module.TwoNLogPullError) as raised:
+            await api.async_pull_log(99)
+        self.assertEqual(raised.exception.kind, "transport")
+        self.assertNotIn("/api/log/pull", api.device_success_counts)
 
-    async def test_pull_log_generic_error(self) -> None:
-        api = self._make_failing_api(RuntimeError)
-        result = await api.async_pull_log(99)
-        self.assertEqual(result, [])
+    async def test_pull_log_closed_session_is_transport_failure(self) -> None:
+        api = self._make_failing_api(RuntimeError, "Session is closed")
+        with self.assertRaises(self.api_module.TwoNLogPullError) as raised:
+            await api.async_pull_log(99)
+        self.assertEqual(raised.exception.kind, "transport")
+        self.assertNotIn("/api/log/pull", api.device_success_counts)
 
     async def test_unsubscribe_log_timeout(self) -> None:
         api = self._make_failing_api(TimeoutError)
@@ -3247,6 +3288,14 @@ class AccessControlApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_get_log_caps_without_events_list_returns_none(self) -> None:
         api = self._make_api({"success": True, "result": {"events": "CardEntered"}})
         self.assertIsNone(await api.async_get_log_caps())
+
+    async def test_get_log_caps_rejection_does_not_log_device_details(self) -> None:
+        api = self._make_api({
+            "success": False,
+            "error": {"code": 2, "description": "untrusted response text"},
+        })
+        with self.assertNoLogs(self.api_module._LOGGER, level="DEBUG"):
+            self.assertIsNone(await api.async_get_log_caps())
 
     async def test_get_log_caps_auth_failure_raises(self) -> None:
         api = self._make_api({"success": False}, status=401)

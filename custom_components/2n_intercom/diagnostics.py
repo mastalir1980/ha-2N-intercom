@@ -156,6 +156,8 @@ async def async_get_config_entry_diagnostics(
             "log_caps_events": sorted(log_caps) if log_caps is not None else None,
             "subscribed_events": list(coordinator.subscribed_log_events),
             "successful_log_pulls": runtime.api.device_success_counts.get(LOG_PULL_PATH, 0),
+            "log_resubscriptions": coordinator.log_resubscriptions,
+            "last_log_failure_kind": coordinator.last_log_failure_kind,
             "last_access_event": (
                 last_access_event.as_dict()
                 if last_access_event is not None

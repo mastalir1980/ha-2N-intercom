@@ -10,7 +10,7 @@ import logging
 import re
 import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote, urlencode
 
 import aiohttp
@@ -1085,12 +1085,14 @@ class TwoNIntercomAPI:
             _LOGGER.error("Unexpected error getting call status: %s", err)
             raise TwoNAPIError(f"API error: {err}") from err
 
-    async def _async_get_result_dict(self, path: str, label: str) -> dict[str, Any]:
+    async def _async_get_result_dict(
+        self, path: str, label: str, *, log_errors: bool = True
+    ) -> dict[str, Any]:
         """Fetch a JSON result object from a GET endpoint.
 
         Returns ``{}`` on any device-side or transport failure so the
         coordinator can keep its previous cache instead of crashing,
-        but always logs a WARNING with the parsed device error so a
+        but normally logs a WARNING with the parsed device error so a
         future "no relays" or "no SIP accounts" surprise is traceable
         back to the actual rejection (e.g. ``code 8 invalid
         authentication method``) instead of looking like an empty
@@ -1116,19 +1118,22 @@ class TwoNIntercomAPI:
                     return {}
                 error = parse_device_error(data)
                 if error is not None:
-                    self._record_device_result(path, error, label)
+                    self._record_device_result(path, error, label, log=log_errors)
             return {}
 
         except TwoNAuthenticationError:
             raise
         except asyncio.TimeoutError as err:
-            _LOGGER.error("Timeout getting %s: %s", label, err)
+            if log_errors:
+                _LOGGER.error("Timeout getting %s: %s", label, err)
             raise TwoNConnectionError(f"Timeout: {err}") from err
         except aiohttp.ClientError as err:
-            _LOGGER.error("Error getting %s: %s", label, err)
+            if log_errors:
+                _LOGGER.error("Error getting %s: %s", label, err)
             raise TwoNConnectionError(f"Connection error: {err}") from err
         except Exception as err:
-            _LOGGER.error("Unexpected error getting %s: %s", label, err)
+            if log_errors:
+                _LOGGER.error("Unexpected error getting %s: %s", label, err)
             raise TwoNAPIError(f"API error: {err}") from err
 
     async def async_get_phone_status(self) -> dict[str, Any]:
@@ -1159,7 +1164,8 @@ class TwoNIntercomAPI:
         from "supports nothing". Transport errors propagate like the
         other ``_async_get_result_dict`` callers.
         """
-        result = await self._async_get_result_dict(LOG_CAPS_PATH, "log caps")
+        # Refreshes occur on channel retries; the listener owns outage logging.
+        result = await self._async_get_result_dict(LOG_CAPS_PATH, "log caps", log_errors=False)
         events = result.get("events")
         if not isinstance(events, list):
             return None
@@ -1418,8 +1424,13 @@ class TwoNIntercomAPI:
             params=params,
         )
 
-    async def async_subscribe_log(self, events: list[str] | tuple[str, ...]) -> int | None:
-        """Subscribe to log events and return the subscription id."""
+    async def async_subscribe_log(
+        self,
+        events: list[str] | tuple[str, ...],
+        *,
+        include_seconds: int | None = None,
+    ) -> int | None:
+        """Subscribe to log events, optionally requesting recent history."""
         event_filter = ",".join(
             event.strip()
             for event in events
@@ -1428,39 +1439,35 @@ class TwoNIntercomAPI:
         if not event_filter:
             return None
 
+        params: dict[str, Any] = {"filter": event_filter}
+        if include_seconds is not None:
+            params["include"] = -include_seconds
+
         try:
             async with async_timeout.timeout(API_TIMEOUT):
                 async with self._async_request(
                     "GET",
                     "/api/log/subscribe",
-                    params={"filter": event_filter},
+                    params=params,
                 ) as response:
                     if response.status == 401:
                         raise TwoNAuthenticationError(
                             "Authentication failed - invalid credentials"
                         )
+                    if response.status == 400 and include_seconds is not None:
+                        raise TwoNLogIncludeRejectedError
 
                     response.raise_for_status()
                     data = await response.json()
 
-            if not isinstance(data, dict):
-                _LOGGER.warning(
-                    "2N action log subscribe at /api/log/subscribe "
-                    "returned non-dict payload: %r",
-                    data,
-                )
-                return None
-
-            if not data.get("success", False):
-                error = parse_device_error(data)
-                if error is not None:
-                    log_device_error(
-                        logging.WARNING,
-                        "log subscribe",
-                        "/api/log/subscribe",
-                        {"filter": event_filter},
-                        error,
-                    )
+            if not isinstance(data, dict) or data.get("success") is not True:
+                if (
+                    include_seconds is not None
+                    and isinstance(data, dict)
+                    and data.get("success") is False
+                ):
+                    raise TwoNLogIncludeRejectedError
+                _LOGGER.debug("2N log subscribe failed or returned an invalid payload")
                 return None
 
             result = data.get("result", {})
@@ -1474,16 +1481,19 @@ class TwoNIntercomAPI:
                 return int(subscription_id.strip())
             return None
 
-        except TwoNAuthenticationError:
+        except (TwoNAuthenticationError, TwoNLogIncludeRejectedError):
             raise
-        except asyncio.TimeoutError as err:
-            _LOGGER.warning("2N log subscribe timed out: %s", err)
+        except asyncio.TimeoutError:
+            _LOGGER.debug("2N log subscribe timed out")
             return None
-        except aiohttp.ClientError as err:
-            _LOGGER.warning("2N log subscribe transport error: %s", err)
+        except (aiohttp.ContentTypeError, ValueError, RecursionError):
+            _LOGGER.debug("2N log subscribe returned invalid JSON")
             return None
-        except Exception as err:
-            _LOGGER.error("2N log subscribe unexpected error: %s", err)
+        except (aiohttp.ClientError, OSError):
+            _LOGGER.debug("2N log subscribe transport error")
+            return None
+        except Exception:  # Existing retry path for unexpected subscribe failures.
+            _LOGGER.debug("2N log subscribe encountered an unexpected error")
             return None
 
     async def async_pull_log(
@@ -1492,7 +1502,7 @@ class TwoNIntercomAPI:
         *,
         timeout: int | None = None,
     ) -> list[dict[str, Any]]:
-        """Pull pending events for a log subscription."""
+        """Pull pending events, raising on failure rather than returning an empty list."""
         params: dict[str, Any] = {"id": subscription_id}
         if timeout is not None:
             params["timeout"] = timeout
@@ -1510,55 +1520,28 @@ class TwoNIntercomAPI:
                         )
 
                     response.raise_for_status()
-                    data = await response.json()
+                    try:
+                        data = await response.json()
+                    except (aiohttp.ContentTypeError, ValueError):
+                        raise TwoNLogPullError("malformed") from None
+        except asyncio.TimeoutError:
+            raise TwoNLogPullError("timeout") from None
+        except (aiohttp.ClientError, OSError, RuntimeError):
+            raise TwoNLogPullError("transport") from None
 
-            if not isinstance(data, dict):
-                _LOGGER.debug(
-                    "2N log pull at /api/log/pull returned non-dict "
-                    "payload: %r",
-                    data,
-                )
-                return []
+        if not isinstance(data, dict):
+            raise TwoNLogPullError("malformed")
+        if data.get("success") is False:
+            raise TwoNLogPullError("device_error")
+        result = data.get("result")
+        if data.get("success") is not True or not isinstance(result, dict):
+            raise TwoNLogPullError("malformed")
+        events = result.get("events")
+        if not isinstance(events, list):
+            raise TwoNLogPullError("malformed")
 
-            if not data.get("success", False):
-                error = parse_device_error(data)
-                if error is not None:
-                    # Pull failures are logged at DEBUG: the listener
-                    # loop has its own backoff + resubscribe path, and
-                    # this endpoint is hit roughly once per second so
-                    # WARNING-level noise here would drown the log on
-                    # any transient device hiccup. The listener loop
-                    # is the right place to escalate.
-                    log_device_error(
-                        logging.DEBUG,
-                        "log pull",
-                        LOG_PULL_PATH,
-                        params,
-                        error,
-                    )
-                return []
-
-            result = data.get("result", {})
-            if not isinstance(result, dict):
-                return []
-
-            events = result.get("events", [])
-            if isinstance(events, list):
-                self._record_device_result(LOG_PULL_PATH, None, "log pull")
-                return [event for event in events if isinstance(event, dict)]
-            return []
-
-        except TwoNAuthenticationError:
-            raise
-        except asyncio.TimeoutError as err:
-            _LOGGER.debug("2N log pull timed out: %s", err)
-            return []
-        except aiohttp.ClientError as err:
-            _LOGGER.debug("2N log pull transport error: %s", err)
-            return []
-        except Exception as err:
-            _LOGGER.error("2N log pull unexpected error: %s", err)
-            return []
+        self._record_device_result(LOG_PULL_PATH, None, "log pull")
+        return [event for event in events if isinstance(event, dict)]
 
     async def async_unsubscribe_log(self, subscription_id: int) -> bool:
         """Unsubscribe from a log-event channel."""
@@ -1580,30 +1563,19 @@ class TwoNIntercomAPI:
             if isinstance(data, dict):
                 if data.get("success", False):
                     return True
-                error = parse_device_error(data)
-                if error is not None:
-                    # Unsubscribing is a teardown step and tolerates
-                    # "subscription not found" / stale-id rejections
-                    # cleanly, so DEBUG is sufficient here.
-                    log_device_error(
-                        logging.DEBUG,
-                        "log unsubscribe",
-                        "/api/log/unsubscribe",
-                        {"id": subscription_id},
-                        error,
-                    )
+            _LOGGER.debug("2N log unsubscribe failed or returned an invalid payload")
             return False
 
         except TwoNAuthenticationError:
             raise
-        except asyncio.TimeoutError as err:
-            _LOGGER.debug("2N log unsubscribe timed out: %s", err)
+        except asyncio.TimeoutError:
+            _LOGGER.debug("2N log unsubscribe timed out")
             return False
-        except aiohttp.ClientError as err:
-            _LOGGER.debug("2N log unsubscribe transport error: %s", err)
+        except aiohttp.ClientError:
+            _LOGGER.debug("2N log unsubscribe transport error")
             return False
-        except Exception as err:
-            _LOGGER.error("2N log unsubscribe unexpected error: %s", err)
+        except Exception:  # Existing best-effort cleanup.
+            _LOGGER.debug("2N log unsubscribe encountered an unexpected error")
             return False
 
     async def async_get_system_info(
@@ -2363,6 +2335,21 @@ class TwoNConnectionError(Exception):
 
 class TwoNAPIError(Exception):
     """Generic API error."""
+
+
+LogPullFailureKind = Literal["timeout", "transport", "device_error", "malformed"]
+
+
+class TwoNLogPullError(TwoNAPIError):
+    """A failed log pull with a safe, fixed error category."""
+
+    def __init__(self, kind: LogPullFailureKind) -> None:
+        super().__init__(kind)
+        self.kind = kind
+
+
+class TwoNLogIncludeRejectedError(TwoNAPIError):
+    """The device rejected a subscription request that included history."""
 
 
 class TwoNDeviceRejectedError(TwoNAPIError):

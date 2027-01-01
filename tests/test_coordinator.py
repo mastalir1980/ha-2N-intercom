@@ -9,7 +9,7 @@ import unittest
 from dataclasses import dataclass
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 from _stubs import (
     API_PATH,
@@ -2074,7 +2074,7 @@ class SwitchCapsRefreshTests(unittest.IsolatedAsyncioTestCase):
             c.data = await c._async_update_data()
             baseline_caps.append(c.data.switch_caps)
 
-        async def subscribe(events):
+        async def subscribe(events, *, include_seconds=None):
             subscriptions.append(len(subscriptions) + 1)
             if len(subscriptions) == 2:
                 api.caps = {"switches": [{"switch": 2, "enabled": True}]}
@@ -2083,7 +2083,7 @@ class SwitchCapsRefreshTests(unittest.IsolatedAsyncioTestCase):
         async def run_subscription(subscription_id):
             await asyncio.gather(*baseline_tasks)
             if subscription_id == 1:
-                raise RuntimeError("subscription dropped")
+                raise self.coordinator_module.TwoNLogPullError("transport")
             c._log_listener_stopped = True
 
         c.hass.async_create_task = create_task
@@ -2138,6 +2138,17 @@ class LogListenerTests(unittest.IsolatedAsyncioTestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.coordinator_module = load_coordinator_module()
+
+    def _listener(self):
+        api = types.SimpleNamespace(
+            async_subscribe_log=AsyncMock(),
+            async_pull_log=AsyncMock(),
+            async_unsubscribe_log=AsyncMock(),
+        )
+        hass = types.SimpleNamespace(async_create_task=asyncio.create_task)
+        coordinator = self.coordinator_module.TwoNIntercomCoordinator(hass, api)
+        coordinator.async_request_refresh = AsyncMock()
+        return coordinator, api
 
     async def test_run_log_subscription_processes_events(self) -> None:
         events_pulled = []
@@ -2210,77 +2221,208 @@ class LogListenerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(delays, [0, 0, coord_mod.LOG_LISTENER_IDLE_DELAY])
 
     async def test_log_listener_loop_resubscribes_on_failure(self) -> None:
-        class FakeAPI:
-            def __init__(self):
-                self.subscribe_count = 0
-                self.unsubscribed = []
+        module = self.coordinator_module
+        for kind, elapsed, include in (
+            ("timeout", 2.25, 8),
+            ("transport", 7, 12),
+            ("device_error", 0, 5),
+            ("malformed", 28, 30),
+            ("auth", 12, 17),
+        ):
+            with self.subTest(kind=kind):
+                c, api = self._listener()
+                clock = Mock(return_value=100)
+                api.async_subscribe_log.side_effect = [1, 2]
 
-            async def async_subscribe_log(self, events):
-                self.subscribe_count += 1
-                if self.subscribe_count == 1:
-                    return None  # first attempt fails → backoff+retry
-                if self.subscribe_count == 2:
-                    return 99  # second attempt succeeds
-                return None
+                async def pull(sub_id, timeout):
+                    if api.async_pull_log.await_count == 1:
+                        clock.return_value = 110
+                        return []
+                    if sub_id == 1:
+                        clock.return_value += elapsed
+                        if kind == "auth":
+                            raise module.TwoNAuthenticationError("untrusted response text")
+                        raise module.TwoNLogPullError(kind)
+                    api.async_unsubscribe_log.assert_awaited_once_with(1)
+                    c._log_listener_stopped = True
+                    return []
 
-            async def async_pull_log(self, sub_id, timeout=1):
-                raise RuntimeError("stop")
-
-            async def async_unsubscribe_log(self, sub_id):
-                self.unsubscribed.append(sub_id)
-
-        hass = types.SimpleNamespace()
-        api = FakeAPI()
-        c = self.coordinator_module.TwoNIntercomCoordinator(hass, api)
-
-        # Patch the backoff constants to speed up the test
-        coord_mod = sys.modules["custom_components.2n_intercom.coordinator"]
-        orig_initial = coord_mod.LOG_LISTENER_INITIAL_BACKOFF
-        coord_mod.LOG_LISTENER_INITIAL_BACKOFF = 0.01
-
-        try:
-            async def stop_after_delay():
-                await asyncio.sleep(0.15)
-                c._log_listener_stopped = True
-
-            task = asyncio.create_task(c._async_log_listener_loop())
-            stopper = asyncio.create_task(stop_after_delay())
-            await asyncio.gather(task, stopper, return_exceptions=True)
-
-            self.assertGreaterEqual(api.subscribe_count, 2)
-        finally:
-            coord_mod.LOG_LISTENER_INITIAL_BACKOFF = orig_initial
+                api.async_pull_log.side_effect = pull
+                sleep = AsyncMock()
+                with (
+                    patch.object(module, "time", types.SimpleNamespace(monotonic=clock)),
+                    patch.object(module.asyncio, "sleep", sleep),
+                    self.assertLogs(module._LOGGER, "DEBUG") as logs,
+                ):
+                    await c._async_log_listener_loop()
+                events = list(c.subscribed_log_events)
+                self.assertEqual(api.async_subscribe_log.await_args_list, [
+                    call(events), call(events, include_seconds=include),
+                ])
+                self.assertEqual(api.async_pull_log.await_args_list, [
+                    call(1, timeout=1), call(1, timeout=1), call(2, timeout=1),
+                ])
+                self.assertEqual(api.async_unsubscribe_log.await_args_list, [call(1), call(2)])
+                self.assertEqual(sleep.await_args_list, [call(1), call(1)])
+                self.assertEqual(c.log_resubscriptions, 1)
+                self.assertEqual(c.last_log_failure_kind, kind)
+                self.assertTrue(all(record.levelname == "DEBUG" for record in logs.records))
+                self.assertNotIn("untrusted response text", "\n".join(logs.output))
 
     async def test_log_listener_loop_subscribe_exception(self) -> None:
-        class FakeAPI:
-            def __init__(self):
-                self.subscribe_count = 0
+        c, api = self._listener()
+        api.async_subscribe_log.side_effect = [
+            self.coordinator_module.TwoNAuthenticationError, None, 99,
+        ]
 
-            async def async_subscribe_log(self, events):
-                self.subscribe_count += 1
-                if self.subscribe_count <= 1:
-                    raise RuntimeError("subscribe failed")
-                return 99
-
-            async def async_pull_log(self, sub_id, timeout=1):
-                raise RuntimeError("stop")
-
-            async def async_unsubscribe_log(self, sub_id):
-                pass
-
-        hass = types.SimpleNamespace()
-        api = FakeAPI()
-        c = self.coordinator_module.TwoNIntercomCoordinator(hass, api)
-
-        async def stop_after_delay():
-            await asyncio.sleep(0.1)
+        async def pull(sub_id, timeout):
             c._log_listener_stopped = True
+            return []
 
-        task = asyncio.create_task(c._async_log_listener_loop())
-        stopper = asyncio.create_task(stop_after_delay())
-        await asyncio.gather(task, stopper, return_exceptions=True)
+        api.async_pull_log.side_effect = pull
+        sleep = AsyncMock()
+        with patch.object(asyncio, "sleep", sleep):
+            await c._async_log_listener_loop()
+        self.assertEqual(sleep.await_args_list, [call(5), call(10), call(1)])
+        api.async_pull_log.assert_awaited_once_with(99, timeout=1)
+        self.assertEqual(c.log_resubscriptions, 0)
 
-        self.assertGreaterEqual(api.subscribe_count, 1)
+    async def test_log_listener_falls_back_when_device_rejects_history(self) -> None:
+        module = self.coordinator_module
+        c, api = self._listener()
+        api.async_subscribe_log.side_effect = [1, module.TwoNLogIncludeRejectedError, 2]
+
+        async def pull(sub_id, timeout):
+            if sub_id == 1:
+                raise module.TwoNLogPullError("device_error")
+            c._log_listener_stopped = True
+            return []
+
+        api.async_pull_log.side_effect = pull
+        with (
+            patch.object(module, "time", types.SimpleNamespace(monotonic=lambda: 100)),
+            patch.object(asyncio, "sleep", AsyncMock()) as sleep,
+        ):
+            await c._async_log_listener_loop()
+        events = list(c.subscribed_log_events)
+        self.assertEqual(api.async_subscribe_log.await_args_list, [
+            call(events), call(events, include_seconds=5), call(events),
+        ])
+        self.assertEqual(api.async_unsubscribe_log.await_args_list, [call(1), call(2)])
+        self.assertEqual(c.log_resubscriptions, 1)
+        sleep.assert_awaited_once_with(1)
+
+    async def test_backoff_grows_across_open_subscriptions_and_resets_on_success(self) -> None:
+        c, api = self._listener()
+        module = self.coordinator_module
+        active = set()
+
+        async def subscribe(events, *, include_seconds=None):
+            self.assertFalse(active)
+            sub_id = api.async_subscribe_log.await_count
+            active.add(sub_id)
+            return sub_id
+
+        async def unsubscribe(sub_id):
+            active.remove(sub_id)
+
+        async def pull(sub_id, timeout):
+            self.assertEqual(active, {sub_id})
+            if sub_id == 9:
+                c._log_listener_stopped = True
+                return []
+            if sub_id == 8 and api.async_pull_log.await_count == 8:
+                return []
+            raise module.TwoNLogPullError("timeout")
+
+        api.async_subscribe_log.side_effect = subscribe
+        api.async_unsubscribe_log.side_effect = unsubscribe
+        api.async_pull_log.side_effect = pull
+        with patch.object(asyncio, "sleep", AsyncMock()) as sleep:
+            await c._async_log_listener_loop()
+        self.assertFalse(active)
+        self.assertEqual(sleep.await_args_list, [call(t) for t in (5, 10, 20, 40, 60, 60, 1, 1)])
+        self.assertEqual(c.log_resubscriptions, 8)
+
+    async def test_stop_during_backoff_cleans_up_without_subscribing_again(self) -> None:
+        c, api = self._listener()
+        api.async_subscribe_log.side_effect = [1, 2]
+        api.async_pull_log.side_effect = self.coordinator_module.TwoNLogPullError("timeout")
+        waiting = asyncio.Event()
+
+        async def sleep(delay):
+            self.assertEqual(delay, 5)
+            waiting.set()
+            await asyncio.Future()
+
+        with patch.object(asyncio, "sleep", sleep):
+            await c.async_start_log_listener()
+            try:
+                await asyncio.wait_for(waiting.wait(), timeout=1)
+            finally:
+                await c.async_stop_log_listener()
+
+        self.assertTrue(c._log_listener_stopped)
+        self.assertIsNone(c._log_listener_task)
+        self.assertIsNone(c._log_subscription_id)
+        self.assertEqual(api.async_unsubscribe_log.await_args_list, [call(1), call(2)])
+        self.assertEqual(api.async_subscribe_log.await_count, 2)
+
+    async def test_log_stall_warns_once_during_retry_and_recovers_on_a_pull(self) -> None:
+        module = self.coordinator_module
+        c, api = self._listener()
+        clock = Mock(return_value=100)
+        api.async_subscribe_log.side_effect = [1, 2, 3]
+        timers = []
+
+        def capture_timer(delay, callback):
+            timer = Mock()
+            timers.append((delay, callback, timer))
+            return timer
+
+        async def pull(sub_id, timeout):
+            if sub_id == 3:
+                c._log_listener_stopped = True
+                return []
+            raise module.TwoNLogPullError("transport")
+
+        async def sleep(delay):
+            if delay == 5:
+                clock.return_value = 161
+                timers[-1][1]()
+                clock.return_value = 221
+                timers[-1][1]()
+
+        api.async_pull_log.side_effect = pull
+        loop = asyncio.get_running_loop()
+        with (
+            patch.object(module, "time", types.SimpleNamespace(monotonic=clock)),
+            patch.object(loop, "call_later", side_effect=capture_timer),
+            patch.object(asyncio, "sleep", sleep),
+            self.assertLogs(module._LOGGER, "DEBUG") as logs,
+        ):
+            await c._async_log_listener_loop()
+
+        self.assertEqual(timers[0][0], 60)
+        timers[-1][2].cancel.assert_called_once()
+        important = [record for record in logs.records if record.levelname != "DEBUG"]
+        self.assertEqual([record.levelname for record in important], ["WARNING", "INFO"])
+        self.assertIn("no successful pulls", important[0].getMessage())
+        self.assertIn("recovered", important[1].getMessage())
+        self.assertFalse(c._log_stall_warned)
+
+    async def test_event_memory_is_bounded_and_uses_the_whole_key(self) -> None:
+        c, _api = self._listener()
+        event = {"id": 900, "utcTime": 100, "event": "CallStateChanged"}
+        self.assertFalse(c._is_replayed_log_event(event))
+        self.assertTrue(c._is_replayed_log_event(event.copy()))
+        self.assertFalse(c._is_replayed_log_event({**event, "utcTime": 101}))
+        self.assertFalse(c._is_replayed_log_event({**event, "event": "CallSessionStateChanged"}))
+        limit = self.coordinator_module.LOG_EVENT_MEMORY
+        for event_id in range(limit):
+            self.assertFalse(c._is_replayed_log_event({**event, "id": event_id}))
+        self.assertEqual(len(c._seen_log_events), limit)
+        self.assertFalse(c._is_replayed_log_event(event))
 
     async def test_start_log_listener_noop_when_running(self) -> None:
         hass = types.SimpleNamespace(async_create_task=asyncio.create_task)
@@ -4010,7 +4152,8 @@ class EventDrivenHandlerTests(unittest.IsolatedAsyncioTestCase):
                 return 1
 
             async def async_pull_log(self, sub_id, timeout=1):
-                raise RuntimeError("stop")
+                c._log_listener_stopped = True
+                return []
 
             async def async_unsubscribe_log(self, sub_id):
                 pass
@@ -4021,14 +4164,11 @@ class EventDrivenHandlerTests(unittest.IsolatedAsyncioTestCase):
         api = FakeAPI()
         c = self.coordinator_module.TwoNIntercomCoordinator(hass, api)
         c._system_caps = {"motionDetection": "active,licensed"}
+        c.async_request_refresh = AsyncMock()
 
-        async def stop_soon():
-            await asyncio.sleep(0.05)
-            c._log_listener_stopped = True
-
-        task = asyncio.create_task(c._async_log_listener_loop())
-        stopper = asyncio.create_task(stop_soon())
-        await asyncio.gather(task, stopper, return_exceptions=True)
+        with patch.object(asyncio, "sleep", AsyncMock()):
+            await c._async_log_listener_loop()
+        await asyncio.sleep(0)
 
         expected = {
             "CallStateChanged",
@@ -4048,17 +4188,21 @@ class EventDrivenHandlerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_reconnect_triggers_baseline_refresh(self) -> None:
         refresh_calls = []
+        pull_error = self.coordinator_module.TwoNLogPullError("timeout")
 
         class FakeAPI:
             def __init__(self):
                 self.sub_count = 0
 
-            async def async_subscribe_log(self, events):
+            async def async_subscribe_log(self, events, *, include_seconds=None):
                 self.sub_count += 1
                 return self.sub_count
 
             async def async_pull_log(self, sub_id, timeout=1):
-                raise RuntimeError("stop pull")
+                if sub_id == 1:
+                    raise pull_error
+                c._log_listener_stopped = True
+                return []
 
             async def async_unsubscribe_log(self, sub_id):
                 pass
@@ -4073,23 +4217,12 @@ class EventDrivenHandlerTests(unittest.IsolatedAsyncioTestCase):
         c = self.coordinator_module.TwoNIntercomCoordinator(hass, api)
         c.async_request_refresh = fake_refresh
 
-        coord_mod = sys.modules["custom_components.2n_intercom.coordinator"]
-        orig_initial = coord_mod.LOG_LISTENER_INITIAL_BACKOFF
-        coord_mod.LOG_LISTENER_INITIAL_BACKOFF = 0.01
+        with patch.object(asyncio, "sleep", AsyncMock()):
+            await c._async_log_listener_loop()
+        await asyncio.sleep(0)
 
-        try:
-            async def stop_soon():
-                await asyncio.sleep(0.1)
-                c._log_listener_stopped = True
-
-            task = asyncio.create_task(c._async_log_listener_loop())
-            stopper = asyncio.create_task(stop_soon())
-            await asyncio.gather(task, stopper, return_exceptions=True)
-
-            # Should have called refresh at least once on subscription establishment
-            self.assertGreater(len(refresh_calls), 0)
-        finally:
-            coord_mod.LOG_LISTENER_INITIAL_BACKOFF = orig_initial
+        self.assertEqual(api.sub_count, 2)
+        self.assertEqual(len(refresh_calls), 2)
 
     # --- Data rebuild from caches on event ---
 

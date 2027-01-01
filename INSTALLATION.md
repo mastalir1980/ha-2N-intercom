@@ -307,8 +307,8 @@ dimensions, or the largest supported size if none covers them. This avoids
 repeated rejected resolutions and 640x480 retries for arbitrary dashboard sizes.
 
 ### Doorbell event not firing
-- Ring detection is exclusively event-driven via `/api/log/subscribe` — there is no polling fallback for ring events. Subscription failures are retried with exponential backoff; ring events during a gap are lost
-- Check the integration log; a `Log subscription … established` debug line confirms the event channel is up
+- Ring detection is exclusively event-driven via `/api/log/subscribe` — there is no polling fallback. On reconnect, the listener requests up to 30 seconds of history if the device supports it. Repeated failures are retried with exponential backoff
+- Check the integration log for a warning after a minute without a successful pull, followed by an info message when the channel recovers
 
 ### No relay entities appear
 
