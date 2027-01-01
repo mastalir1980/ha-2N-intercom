@@ -44,6 +44,22 @@ EOF
   echo "==> result: $STATUS (stage: $STAGE) — report: $REPORT"
 }
 
+# Staging HA is shared by all branches: a run removes the entities it added, or they fail the next
+# branch. Entities added by origin/main stay, they are the baseline. Neither step changes the result.
+SNAPSHOT="$REPORT/entities_before.json"
+snapshot_entities() {
+  [ "$REF_LABEL" = "origin/main" ] && return 0
+  "$PY" "$E2E_DIR/scripts/prune_orphans.py" --snapshot "$SNAPSHOT" 2>&1 \
+    | tee "$REPORT/snapshot.log" || echo "    entity snapshot failed (continuing)"
+}
+remove_added_entities() {
+  [ "$REF_LABEL" = "origin/main" ] && return 0
+  echo "==> removing entities added by this run"
+  "$PY" "$E2E_DIR/scripts/prune_orphans.py" --remove-added "$SNAPSHOT" --wait 30 \
+    --out "$REPORT/removed_entities.json" 2>&1 \
+    | tee "$REPORT/cleanup.log" || echo "    entity cleanup failed — see $REPORT/cleanup.log (continuing)"
+}
+
 # ---- 1. unit tests + static validation (fast, local) -------------------------
 STAGE="unit"
 echo "==> [1/4] unit tests + validate"
@@ -65,7 +81,8 @@ else
   echo "==> [2/4] deploy to staging HA"
   if ! staging_lock "$LOCK_OWNER"; then
     STATUS="error"
-  elif ! bash "$E2E_DIR/scripts/deploy.sh" ${DEPLOY_ARGS[@]+"${DEPLOY_ARGS[@]}"} 2>&1 | tee "$REPORT/deploy.log"; then
+  elif snapshot_entities
+       ! bash "$E2E_DIR/scripts/deploy.sh" ${DEPLOY_ARGS[@]+"${DEPLOY_ARGS[@]}"} 2>&1 | tee "$REPORT/deploy.log"; then
     STATUS="error"
   else
     sleep "${E2E_SETTLE_SECONDS:-20}"  # let the integration finish setup + first log/subscribe
@@ -82,6 +99,7 @@ else
         --junitxml="$REPORT/junit.xml" ) 2>&1 | tee "$REPORT/pytest.log"
     rc=${PIPESTATUS[0]}
     if [ "$rc" -eq 0 ]; then STATUS="passed"; elif [ "$rc" -eq 1 ]; then STATUS="failed"; else STATUS="error"; fi
+    remove_added_entities
   fi
 fi
 
