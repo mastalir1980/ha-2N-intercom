@@ -211,6 +211,11 @@
     }
   },
   "entity": {
+    "button": {
+      "restart": {
+        "name": "Restart"
+      }
+    },
     "update": {
       "firmware": {
         "name": "Firmware"
@@ -289,6 +294,12 @@
     }
   },
   "exceptions": {
+    "restart_unauthorized": {
+      "message": "Účet 2N API nemá oprávnění restartovat interkom. Povolte pro tento účet oprávnění \"System - Control\"."
+    },
+    "restart_failed": {
+      "message": "Restart interkomu 2N se nepodařilo potvrdit: {error}"
+    },
     "telephony_not_supported": {
       "message": "Toto zařízení 2N nepodporuje telefonii. Hovory nelze přijímat ani ukončovat."
     },

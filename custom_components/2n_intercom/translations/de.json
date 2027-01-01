@@ -211,6 +211,11 @@
     }
   },
   "entity": {
+    "button": {
+      "restart": {
+        "name": "Neustart"
+      }
+    },
     "update": {
       "firmware": {
         "name": "Firmware"
@@ -289,6 +294,12 @@
     }
   },
   "exceptions": {
+    "restart_unauthorized": {
+      "message": "Das 2N-API-Konto darf die Gegensprechanlage nicht neu starten. Aktivieren Sie für dieses Konto das Recht \"System - Control\"."
+    },
+    "restart_failed": {
+      "message": "Der Neustart der 2N-Gegensprechanlage konnte nicht bestätigt werden: {error}"
+    },
     "telephony_not_supported": {
       "message": "Dieses 2N-Gerät unterstützt keine Telefonie. Anrufe können nicht angenommen oder beendet werden."
     },

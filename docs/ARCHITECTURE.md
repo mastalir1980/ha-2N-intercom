@@ -30,6 +30,7 @@ Diagramy (otevři v [excalidraw.com](https://excalidraw.com) nebo VS Code rozš�
 | `switch.py` | Door relé – dynamicky objevené z `/api/switch/caps`. |
 | `cover.py` | Gate relé (garážová vrata) – jen pro relé typu `gate`. |
 | `sensor.py` | Diagnostika: SIP registrace, stav hovoru. |
+| `button.py` | Optional device restart; registered for every entry and disabled by default. |
 | `update.py` / `firmware.py` | Informational firmware entity and public catalog checks; independent six-hour timer, no device firmware writes. |
 | `web.py` | Credential-free device web UI URL shared by device info and the firmware entity. |
 | `diagnostics.py` | Redigovaný dump pro bug reporty. |
@@ -44,7 +45,7 @@ HA Core
        ├─ TwoNIntercomAPI                (HTTP/RTSP klient – bez stavu HA)
        ├─ TwoNIntercomCoordinator        (cache + události + polling)
        │     └─ background log listener   (subscribe → pull → apply)
-       └─ forward_entry_setups(platforms) (camera/image/binary_sensor/event/switch/cover/sensor/update)
+       └─ forward_entry_setups(platforms) (camera/image/binary_sensor/event/switch/cover/sensor/update/button)
 ```
 
 `api.py` nezávisí na ničem z HA (jen `aiohttp`), takže je testovatelný samostatně
@@ -339,6 +340,11 @@ Relé označené uživatelem jako `gate` se přeskočí ve switch a místo toho 
 
 ## Životní cyklus a úklid
 
+- The restart button is forwarded and unloaded with the other platforms. It
+  does not probe privileges at setup. A press uses the existing Basic/Digest
+  negotiation but never replays the GET on a transport failure. A device
+  disconnect can acknowledge the restart; the existing reconnect and backoff
+  handle recovery without any button-specific wait or polling.
 - Log-listener je registrovaný jako **background task config entry**, takže ho HA
   zruší při unloadu. Navíc `EVENT_HOMEASSISTANT_STOP` listener volá
   `async_stop_log_listener()` před fází *final writes*, aby long-poll request
@@ -359,8 +365,9 @@ Relé označené uživatelem jako `gate` se přeskočí ve switch a místo toho 
   Content-Type"` = skutečné selhání → rozlišuje se podle `description`.
 - Call-control používá **GET** (ne POST), protože firmware 2.50.0.76.2 odmítá
   aiohttp POST bez těla.
-- On a Digest `401` after the middleware's retry, the API re-sends once to get a
-  fresh challenge. The coordinator sees an authentication failure only if
+- For normal API calls, a Digest `401` after the middleware's retry triggers one
+  re-send to get a fresh challenge. Restart uses fresh Digest state per press
+  and reports a final `401` without a second negotiation. The coordinator sees an authentication failure only if
   authentication still fails and triggers reauth after `NUM_AUTH_ERRORS`
   consecutive failed updates. Connection failures still use retry/backoff via
   `update_interval` and raise `ConfigEntryNotReady` after `MAX_RETRIES`.

@@ -82,6 +82,22 @@ class TranslationConsistencyTests(unittest.TestCase):
             with self.subTest(lang=lang):
                 self.assertEqual(_keys(data), expected)
 
+    def test_restart_button_name_errors_icon_and_docs(self) -> None:
+        for lang, data in {"strings": self.strings, **self.languages}.items():
+            with self.subTest(lang=lang):
+                self.assertTrue(data["entity"]["button"]["restart"]["name"].strip())
+                exceptions = data["exceptions"]
+                self.assertIn("System - Control", exceptions["restart_unauthorized"]["message"])
+                self.assertIn("{error}", exceptions["restart_failed"]["message"])
+        self.assertEqual(_load("icons.json")["entity"]["button"]["restart"]["default"], "mdi:restart")
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        section = readme.split("### Restart button", 1)[1].split("###", 1)[0]
+        for text in ("button.<intercom>_restart", "disabled by default", "System - Control"):
+            self.assertIn(text, section)
+        for text in ("README.md", "docs/API_REFERENCE.md"):
+            doc = (REPO_ROOT / text).read_text(encoding="utf-8")
+            self.assertIn("| `/api/system/restart` |", doc)
+
     def test_event_picture_options_and_errors_are_translated(self) -> None:
         fields = {"save_event_pictures", "event_picture_retention_days"}
         errors = {"retention_required", "media_dir_unavailable"}

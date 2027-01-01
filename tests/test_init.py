@@ -887,7 +887,7 @@ class IntegrationSetupTests(unittest.IsolatedAsyncioTestCase):
             [
                 (
                     entry.entry_id,
-                    ("camera", "image", "binary_sensor", "event", "switch", "sensor", "update"),
+                    ("camera", "image", "binary_sensor", "event", "switch", "sensor", "update", "button"),
                 )
             ],
         )
@@ -1376,6 +1376,25 @@ class IntegrationSetupTests(unittest.IsolatedAsyncioTestCase):
         await init_module.async_unload_entry(hass, entry)
         self.assertIsNone(entry.runtime_data)
 
+    async def test_restart_platform_is_forwarded_and_unloaded_with_camera_and_doorbell_off(self) -> None:
+        entry = FakeConfigEntry(
+            "entry-1",
+            {"host": "intercom.local", "port": 443, "username": "user", "password": "secret"},
+            options={"enable_camera": False, "enable_doorbell": False},
+        )
+        hass = FakeHass([entry])
+        with patch.object(self.init_module, "TwoNIntercomAPI", FakeAPI):
+            self.assertTrue(await self.init_module.async_setup_entry(hass, entry))
+        (entry_id, platforms), = hass.config_entries.forwarded
+        self.assertEqual(entry_id, entry.entry_id)
+        self.assertEqual(platforms.count("button"), 1)
+        self.assertNotIn("camera", platforms)
+        self.assertNotIn("binary_sensor", platforms)
+
+        with patch.object(hass.config_entries, "async_unload_platforms", return_value=True) as unload:
+            self.assertTrue(await self.init_module.async_unload_entry(hass, entry))
+        unload.assert_awaited_once_with(entry, list(platforms))
+
     async def test_setup_forwards_insecure_opt_in_from_options(self) -> None:
         init_module = self.init_module
         init_module.TwoNIntercomAPI = FakeAPI
@@ -1510,6 +1529,7 @@ class IntegrationSetupTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("switch", platforms)
         self.assertIn("sensor", platforms)
         self.assertEqual(platforms.count("update"), 1)
+        self.assertEqual(platforms.count("button"), 1)
 
     async def test_get_platforms_skips_camera_only_when_device_has_none(self) -> None:
         """Camera and image follow the option unless the device has no camera."""

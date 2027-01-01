@@ -64,6 +64,14 @@ Home Assistant custom integration for 2N IP Intercom systems with camera, doorbe
 - **Options flow** — device features, polling interval, camera transport, and per-relay overrides (name, type, pulse duration). Relays are auto-detected from the device
 - Optional "Ringing account (peer)" filter for multi-button setups: matches any peer called in the current session, including parallel/group calls (`All calls` matches every button). Peer comparison ignores case, SIP/SIPS scheme, host, port and SIP parameters
 
+### Restart button
+
+Every intercom has a **Restart** button (`button.<intercom>_restart`) that is
+**disabled by default**. To use it, enable the entity in Home Assistant and
+grant the intercom's HTTP API account **System - Control**. Pressing it restarts
+the intercom, not Home Assistant. The device goes offline briefly; the
+integration reconnects automatically when it comes back.
+
 ### Firmware updates
 
 The **Firmware** update entity shows the installed and latest firmware versions
@@ -264,7 +272,7 @@ on the intercom. Grant the privileges for the features you use:
 | Privilege (group - Monitoring/Control) | Features that need it |
 |---|---|
 | **System - Monitoring** | Device information and capability discovery (`/api/system/info`, `/api/system/caps`) |
-| **System - Control** | Directory lookup (`/api/dir/query`): called-ID peers, the grant-access user list, and user names for access events |
+| **System - Control** | Directory lookup (`/api/dir/query`): called-ID peers, the grant-access user list, and user names for access events; the optional Restart button (`/api/system/restart`) |
 | **Switches - Monitoring** | Logical relay discovery and state for switch/cover entities (`/api/switch/caps`, `/api/switch/status`) |
 | **Switches - Control** | Door/gate relay commands from switch/cover entities (`/api/switch/ctrl`) |
 | **I/O - Monitoring** | Physical input/output discovery and state, including module and tamper ports (`/api/io/caps`, `/api/io/status`) |
@@ -290,7 +298,8 @@ grant-access user UUID remains selectable.
 
 **System - Control also permits system configuration changes**, not just directory
 reads. Only grant it if you accept that broader permission; the integration uses
-it for directory queries, not to change system configuration.
+it to read the directory and restart the intercom on demand, not to change system
+configuration.
 
 ### Initial setup
 
@@ -844,6 +853,7 @@ The integration negotiates Basic vs Digest per request — see the **Authenticat
 | Endpoint | Purpose |
 |---|---|
 | `/api/system/info` | Device identity, installed firmware version and firmware package |
+| `/api/system/restart` | Restart button (GET; requires System - Control) |
 | `/api/call/status` | Baseline call state (safety-net poll) |
 | `/api/call/answer`, `/api/call/hangup` | Service backends |
 | `/api/log/caps` | Which log events the device supports (access-control subscription) |
@@ -971,6 +981,7 @@ custom_components/2n_intercom/
 ├── binary_sensor.py         # Input + relay-active + motion sensors
 ├── event.py                 # Doorbell and access events + HomeKit camera auto-linking
 ├── sensor.py                # SIP registration + call state diagnostic sensors
+├── button.py                # Optional intercom restart button
 ├── update.py                # Informational firmware update entity + six-hour timer
 ├── firmware.py              # Unauthenticated public firmware catalog checks
 ├── web.py                   # Shared credential-free device web UI URL

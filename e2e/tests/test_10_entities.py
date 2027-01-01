@@ -25,6 +25,18 @@ def test_entities_available(ha, registry):
     assert not bad, f"unavailable entities: {bad}"
 
 
+def test_restart_button_is_registered_but_disabled(ha, entry, registry):
+    """Check registration only; never enable or press the restart button."""
+    restart = find_by_suffix(registry, entry["entry_id"], "restart")
+    assert restart is not None, "restart button was not created"
+    assert restart["entity_id"].startswith("button.")
+    assert restart.get("disabled_by") == "integration"
+    devices = ha.devices(entry["entry_id"])
+    assert len(devices) == 1 and restart.get("device_id") == devices[0]["id"], (
+        "restart button is not on the intercom device"
+    )
+
+
 def test_no_repair_issue_when_device_accepts_all_calls(ha, twon):
     """HA has no open Repair issue <-> the 2N API answers every polled service."""
     # Ground truth: the same read-only calls succeed for the E2E account

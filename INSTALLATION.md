@@ -158,6 +158,13 @@ even when no relays are detected; only the relays shown in the flow are updated.
 See the [full options table](README.md#options-flow-parameters) for camera,
 polling and per-relay settings.
 
+## Restarting the intercom
+
+To restart the device from Home Assistant, enable the **Restart** entity on the
+intercom's device page. The entity is disabled by default and requires
+**System - Control** on the intercom's HTTP API account. The intercom goes
+offline during the restart; no integration reload is needed.
+
 ## Firmware availability
 
 The **Firmware** update entity checks the public 2N update server at setup and

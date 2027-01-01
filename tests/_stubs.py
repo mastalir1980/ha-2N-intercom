@@ -123,6 +123,15 @@ def install_api_stubs() -> None:
     class ClientError(Exception):
         """Stub aiohttp client error."""
 
+    class ClientOSError(ClientError, OSError):
+        """Stub connection failure."""
+
+    class ServerDisconnectedError(ClientError):
+        """Stub device disconnect."""
+
+    class ContentTypeError(ClientError):
+        """Stub non-JSON response."""
+
     def digest_auth_middleware(*args, **kwargs):
         return object()
 
@@ -131,6 +140,9 @@ def install_api_stubs() -> None:
     aiohttp.ClientSession = ClientSession
     aiohttp.ClientResponse = ClientResponse
     aiohttp.ClientError = ClientError
+    aiohttp.ClientOSError = ClientOSError
+    aiohttp.ServerDisconnectedError = ServerDisconnectedError
+    aiohttp.ContentTypeError = ContentTypeError
     aiohttp.DigestAuthMiddleware = digest_auth_middleware
     sys.modules["aiohttp"] = aiohttp
 

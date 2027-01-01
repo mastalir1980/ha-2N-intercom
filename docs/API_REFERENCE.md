@@ -27,6 +27,7 @@ unchanged.
 |---|---|---|---|
 | `/api/system/info` | GET | `async_get_system_info` | model, swVersion, serial, MAC → device_info & unique_id |
 | `/api/system/caps` | GET | `async_get_system_caps` | `motionDetection`, `rtspServer` stav (`active,licensed`) |
+| `/api/system/restart` | GET | `async_restart` | No parameters; `{"success": true}` or a server disconnect is accepted. Requires **System - Control**. |
 | `/api/call/status` | GET | `async_get_call_status` | aktivní sessions, stav hovoru, peer |
 | `/api/call/answer` | GET | `async_answer_call` | param `session` |
 | `/api/call/hangup` | GET | `async_hangup_call` | param `session` (+ volitelně `reason`) |

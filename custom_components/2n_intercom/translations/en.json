@@ -211,6 +211,11 @@
     }
   },
   "entity": {
+    "button": {
+      "restart": {
+        "name": "Restart"
+      }
+    },
     "update": {
       "firmware": {
         "name": "Firmware"
@@ -289,6 +294,12 @@
     }
   },
   "exceptions": {
+    "restart_unauthorized": {
+      "message": "The 2N API account may not restart the intercom. Enable the \"System - Control\" privilege for this account."
+    },
+    "restart_failed": {
+      "message": "Could not confirm the 2N intercom restart: {error}"
+    },
     "telephony_not_supported": {
       "message": "This 2N device has no telephony support. Calls cannot be answered or hung up."
     },
