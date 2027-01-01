@@ -545,6 +545,39 @@ class CoordinatorEventPictureTests(_CoordinatorTestCase):
                 )
                 self.assertEqual(len(api.snapshot_calls), 2)
 
+    async def test_failed_newer_capture_does_not_discard_an_older_grant(self) -> None:
+        for finish_order in ((0, 1), (1, 0)):
+            with self.subTest(finish_order=finish_order):
+                self.clock.return_value = 100.0
+                before = self._files()
+                coordinator, hass, api = await self._new()
+                release = (asyncio.Event(), asyncio.Event())
+                requests = iter(range(2))
+
+                async def snapshot(**_kwargs):
+                    request = next(requests)
+                    await release[request].wait()
+                    if request == 1:
+                        raise RuntimeError("camera busy")
+                    return b"older"
+
+                api.async_get_snapshot = snapshot
+                self._access(coordinator, "CardEntered")
+                older = hass.tasks[-1]
+                await asyncio.sleep(0)
+                self._access(coordinator, "CodeEntered")
+                newer = hass.tasks[-1]
+                await asyncio.sleep(0)
+                for request in finish_order:
+                    release[request].set()
+                    await asyncio.wait_for((older, newer)[request], timeout=1)
+
+                path, = self._files() - before
+                self._assert_access(
+                    coordinator, b"older", self.local_time.astimezone(timezone.utc),
+                    "card", self._media_id(path),
+                )
+
     async def test_oserror_writes_do_not_escape_or_corrupt_ram_events_or_counters(self) -> None:
         coordinator, hass, api = await self._new()
         self._seed_ring(coordinator)

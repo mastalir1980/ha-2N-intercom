@@ -340,6 +340,7 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
         self._last_access_credential_type: str | None = None
         self._last_access_media_content_id: str | None = None
         self._last_access_capture_sequence = 0
+        self._last_access_shown_sequence = 0
         self.picture_store = picture_store
         # Optional ring on a physical call-button press (KeyPressed)
         self._ring_on_keypress = ring_on_keypress
@@ -1053,8 +1054,11 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
             return
         captured_at = dt_util.utcnow()
         media_id = await store.async_save(kind, snapshot) if store is not None else None
-        if sequence is None or sequence != self._last_access_capture_sequence:
+        # Compare with the shown picture, not the newest request: a newer capture
+        # that is still running or failed must not discard this one.
+        if sequence is None or sequence < self._last_access_shown_sequence:
             return
+        self._last_access_shown_sequence = sequence
         self._last_access_snapshot = snapshot
         self._last_access_snapshot_time = captured_at
         self._last_access_credential_type = credential_type

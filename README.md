@@ -383,7 +383,7 @@ After a restart with saving on, Last ring restores the newest saved `ring` pictu
 
 The Last access entity's `credential_type` is `card`, `code`, `mobile_key`, `fingerprint` or `api`. It is `null` on a restored picture because history does not store the credential type. The `media_content_id` attribute is the `media-source://` ID for the displayed picture when it was saved, or `null` otherwise. Neither attribute contains user names or credential values. A saved link stops working when retention removes the file.
 
-Use the image entity as the trigger, not `2n_intercom_event`: the event fires immediately, before the picture is ready, and its payload has no picture link. This Companion App example sends a notification only when the picture was saved. Replace the entity and notification service with yours.
+Use the image entity as the trigger, not `2n_intercom_event`: the event fires immediately, before the picture is ready, and its payload has no picture link. This Companion App example sends a notification only when the picture was saved. The `unavailable` check prevents a false notification with the old picture when the connection to the intercom recovers. Replace the entity and notification service with yours.
 
 ```yaml
 automation:
@@ -395,7 +395,9 @@ automation:
     conditions:
       - condition: template
         value_template: >-
-          {{ trigger.to_state is not none
+          {{ trigger.from_state is not none
+             and trigger.from_state.state != 'unavailable'
+             and trigger.to_state is not none
              and trigger.to_state.attributes.get('media_content_id') is not none
              and trigger.to_state.attributes.get('credential_type') is not none }}
     actions:
