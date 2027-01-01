@@ -7,9 +7,10 @@ from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field, replace
 from datetime import timedelta, datetime
 import logging
+import math
 import re
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
@@ -25,11 +26,14 @@ from .api import (
     TWON_ERROR_CODE_NOT_SUPPORTED,
     TWON_ERROR_CODES_PRIVILEGE,
     CameraTransportInfo,
+    LogPullFailureKind,
     TwoNDeviceError,
     TwoNAuthenticationError,
     TwoNConnectionError,
     TwoNInsecureAuthRefusedError,
     TwoNIntercomAPI,
+    TwoNLogIncludeRejectedError,
+    TwoNLogPullError,
     coerce_bool,
     feature_for_path,
 )
@@ -149,8 +153,11 @@ KEYPRESS_RING_HOLD = 3
 # Log listener backoff bounds
 LOG_LISTENER_INITIAL_BACKOFF = 5
 LOG_LISTENER_MAX_BACKOFF = 60
-LOG_LISTENER_PULL_ERROR_DELAY = 1
 LOG_LISTENER_IDLE_DELAY = 1
+LOG_CATCH_UP_MARGIN = 5
+LOG_CATCH_UP_MAX = 30
+LOG_EVENT_MEMORY = 500
+LOG_STALL_WARNING_DELAY = 60
 # Minimum seconds between dir/query refreshes triggered by unknown user uuids
 DIRECTORY_REFRESH_MIN_INTERVAL = 60
 # How many access sessions remember the credential type of their *Entered event
@@ -318,6 +325,13 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
         self._log_subscription_id: int | None = None
         self._log_listener_task: asyncio.Task[None] | None = None
         self._log_listener_stopped = False
+        # Last successful pull, or listener start until the first success.
+        self._log_pull_reference: float | None = None
+        self._log_retry_delay: int | None = None
+        self._log_stall_warned = False
+        self.log_resubscriptions = 0
+        self.last_log_failure_kind: LogPullFailureKind | Literal["auth"] | None = None
+        self._seen_log_events: OrderedDict[tuple[int | str, int, str], None] = OrderedDict()
         self._camera_transport_info: CameraTransportInfo | None = None
         self._system_caps: dict[str, str] = {}
         self._motion_detected = False
@@ -701,8 +715,8 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
             return
         try:
             caps = await fetcher()
-        except Exception as err:  # pylint: disable=broad-except
-            _LOGGER.debug("Failed to fetch log caps: %s", err)
+        except Exception:  # pylint: disable=broad-except
+            _LOGGER.debug("Failed to fetch log caps")
             return
         if isinstance(caps, (list, tuple, set, frozenset)):
             self._log_caps = frozenset(
@@ -1300,6 +1314,32 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
 
         return True
 
+    def _is_replayed_log_event(self, event: dict[str, Any]) -> bool:
+        """Remember device event keys before dispatch, without assuming id order."""
+        event_id, timestamp, name = event.get("id"), event.get("utcTime"), event.get("event")
+        if (
+            not isinstance(event_id, (int, str))
+            or type(timestamp) is not int
+            or not isinstance(name, str)
+        ):
+            return False
+        key = (event_id, timestamp, name)
+        if key in self._seen_log_events:
+            return True
+        self._seen_log_events[key] = None
+        if len(self._seen_log_events) > LOG_EVENT_MEMORY:
+            self._seen_log_events.popitem(last=False)
+        return False
+
+    def _warn_if_log_stalled(self, now: float) -> None:
+        if (
+            not self._log_stall_warned
+            and self._log_pull_reference is not None
+            and now - self._log_pull_reference >= LOG_STALL_WARNING_DELAY
+        ):
+            self._log_stall_warned = True
+            _LOGGER.warning("2N log channel has had no successful pulls for 60 seconds")
+
     async def _async_run_log_subscription(self, subscription_id: int) -> None:
         """Drain events for an established subscription until it errors out."""
         while not self._log_listener_stopped:
@@ -1312,18 +1352,23 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
                     subscription_id,
                 )
                 return
-            try:
-                events = await self.api.async_pull_log(subscription_id, timeout=1)
-            except Exception as err:  # pylint: disable=broad-except
-                _LOGGER.debug(
-                    "Pull failed for log subscription %s: %s", subscription_id, err
-                )
-                await asyncio.sleep(LOG_LISTENER_PULL_ERROR_DELAY)
-                raise
+            events = await self.api.async_pull_log(subscription_id, timeout=1)
+            now = time.monotonic()
+            self._warn_if_log_stalled(now)
+            if self._log_stall_warned:
+                _LOGGER.info("2N log channel recovered")
+                self._log_stall_warned = False
+            self._log_pull_reference = now
+            self._log_retry_delay = None
 
             updated = False
             for event in events:
-                updated = self._process_log_event(event) or updated
+                if not isinstance(event, dict) or self._is_replayed_log_event(event):
+                    continue
+                try:
+                    updated = self._process_log_event(event) or updated
+                except (TypeError, ValueError, OverflowError):
+                    _LOGGER.debug("Skipping malformed 2N log event")
 
             if updated:
                 self._publish_event_state()
@@ -1338,9 +1383,36 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
 
     async def _async_log_listener_loop(self) -> None:
         """Subscribe to call log events with resilient retry/backoff."""
-        backoff = LOG_LISTENER_INITIAL_BACKOFF
+        loop = asyncio.get_running_loop()
+        self._log_pull_reference = time.monotonic()
+        self._log_retry_delay = None
+        self._log_stall_warned = False
+
+        def watch_for_stall() -> None:
+            nonlocal watchdog
+            now = time.monotonic()
+            self._warn_if_log_stalled(now)
+            reference = self._log_pull_reference
+            remaining = LOG_STALL_WARNING_DELAY if reference is None else (
+                LOG_STALL_WARNING_DELAY - (now - reference)
+            )
+            # Keep watching after a warning so a later outage can be reported.
+            watchdog = loop.call_later(
+                LOG_STALL_WARNING_DELAY if self._log_stall_warned else remaining,
+                watch_for_stall,
+            )
+
+        watchdog = loop.call_later(LOG_STALL_WARNING_DELAY, watch_for_stall)
+        try:
+            await self._async_retry_log_subscriptions()
+        finally:
+            watchdog.cancel()
+
+    async def _async_retry_log_subscriptions(self) -> None:
+        had_subscription = False
         while not self._log_listener_stopped:
             subscription_id: int | None = None
+            retrying = self._log_retry_delay is not None
             try:
                 previous_caps = self._log_caps
                 await self._async_refresh_log_caps()
@@ -1351,29 +1423,41 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
                     self.async_update_listeners()
                 log_events = self._build_log_event_list()
                 self._log_resubscribe_requested = False
-                subscription_id = await self.api.async_subscribe_log(log_events)
+                reference = self._log_pull_reference
+                if retrying and had_subscription and reference is not None:
+                    include_seconds = min(
+                        LOG_CATCH_UP_MAX,
+                        math.ceil(time.monotonic() - reference) + LOG_CATCH_UP_MARGIN,
+                    )
+                    try:
+                        subscription_id = await self.api.async_subscribe_log(
+                            log_events, include_seconds=include_seconds,
+                        )
+                    except TwoNLogIncludeRejectedError:
+                        _LOGGER.debug("2N rejected log catch-up; subscribing without history")
+                        subscription_id = await self.api.async_subscribe_log(log_events)
+                else:
+                    subscription_id = await self.api.async_subscribe_log(log_events)
                 if subscription_id is not None:
                     self._subscribed_log_events = tuple(log_events)
-            except Exception as err:  # pylint: disable=broad-except
-                _LOGGER.debug("Log subscription failed: %s", err)
+            except TwoNAuthenticationError:
+                self.last_log_failure_kind = "auth"
+                _LOGGER.debug("2N log subscribe failed (auth)")
 
             if subscription_id is None:
-                _LOGGER.debug(
-                    "Log subscribe returned no id; retrying in %ss", backoff
-                )
-                try:
-                    await asyncio.sleep(backoff)
-                except asyncio.CancelledError:
-                    raise
-                backoff = min(backoff * 2, LOG_LISTENER_MAX_BACKOFF)
+                delay = self._log_retry_delay or LOG_LISTENER_INITIAL_BACKOFF
+                await self._async_wait_for_log_retry(delay)
                 continue
 
+            if retrying and had_subscription:
+                self.log_resubscriptions += 1
+            had_subscription = True
             _LOGGER.debug(
                 "Log subscription %s established; entering pull loop",
                 subscription_id,
             )
             self._log_subscription_id = subscription_id
-            backoff = LOG_LISTENER_INITIAL_BACKOFF
+            pull_failed = False
             try:
                 # Pick up relay configuration changes missed while disconnected.
                 await self._refresh_secondary_cache(
@@ -1384,27 +1468,38 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
                 self.hass.async_create_task(self.async_request_refresh())
                 try:
                     await self._async_run_log_subscription(subscription_id)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as err:  # pylint: disable=broad-except
-                    _LOGGER.debug(
-                        "Log subscription %s dropped: %s; will resubscribe",
-                        subscription_id,
-                        err,
+                except (TwoNAuthenticationError, TwoNLogPullError) as err:
+                    pull_failed = True
+                    self.last_log_failure_kind = (
+                        err.kind if isinstance(err, TwoNLogPullError) else "auth"
                     )
+                    _LOGGER.debug("2N log pull failed (%s)", self.last_log_failure_kind)
             finally:
-                if self._log_subscription_id == subscription_id:
-                    self._log_subscription_id = None
-                # Best-effort unsubscribe; ignore failures because the channel
-                # may already be gone server-side.
-                try:
-                    await self.api.async_unsubscribe_log(subscription_id)
-                except Exception as err:  # pylint: disable=broad-except
-                    _LOGGER.debug(
-                        "Cleanup unsubscribe for %s failed: %s",
-                        subscription_id,
-                        err,
-                    )
+                await self._async_close_log_subscription(subscription_id)
+
+            if pull_failed:
+                # Retry the first failed pull immediately; subscriptions that
+                # open but cannot pull must not reset exponential backoff.
+                await self._async_wait_for_log_retry(self._log_retry_delay or 0)
+
+    async def _async_wait_for_log_retry(self, delay: int) -> None:
+        self._log_retry_delay = min(
+            delay * 2 if delay else LOG_LISTENER_INITIAL_BACKOFF,
+            LOG_LISTENER_MAX_BACKOFF,
+        )
+        self._warn_if_log_stalled(time.monotonic())
+        _LOGGER.debug("Retrying 2N log subscription in %s seconds", delay)
+        if delay and not self._log_listener_stopped:
+            await asyncio.sleep(delay)
+
+    async def _async_close_log_subscription(self, subscription_id: int) -> None:
+        # Best effort: this channel may already be gone. If cancelled during
+        # teardown, leave the id for async_stop_log_listener to finish closing.
+        try:
+            await self.api.async_unsubscribe_log(subscription_id)
+        except (TwoNAuthenticationError, RuntimeError):
+            _LOGGER.debug("2N log unsubscribe failed")
+        self._log_subscription_id = None
 
     async def async_start_log_listener(self) -> None:
         """Start the background log-listener task if it is not already running.
@@ -1438,7 +1533,6 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
         if self._keypress_clear_handle is not None:
             self._keypress_clear_handle.cancel()
             self._keypress_clear_handle = None
-        subscription_id = self._log_subscription_id
         task = self._log_listener_task
         self._log_listener_task = None
 
@@ -1449,14 +1543,8 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
             except asyncio.CancelledError:
                 pass
 
-        if subscription_id is not None:
-            try:
-                await self.api.async_unsubscribe_log(subscription_id)
-            except Exception as err:  # pylint: disable=broad-except
-                _LOGGER.debug("Failed to unsubscribe log listener %s: %s", subscription_id, err)
-            finally:
-                if self._log_subscription_id == subscription_id:
-                    self._log_subscription_id = None
+        if (subscription_id := self._log_subscription_id) is not None:
+            await self._async_close_log_subscription(subscription_id)
 
     async def _refresh_secondary_cache(
         self,

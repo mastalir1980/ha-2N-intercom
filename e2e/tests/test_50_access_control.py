@@ -68,6 +68,20 @@ def test_subscribed_access_events_match_device_log_caps(ha, entry, twon):
         assert "DirectoryChanged" in events
 
 
+def test_log_catch_up_accepts_ha_subscription_filter(ha, entry, twon):
+    """The device accepts the actual HA filter with 30 seconds of history."""
+    events = ha.wait_for(
+        lambda: _diagnostics(ha, entry["entry_id"]).get(
+            "access_control", {}
+        ).get("subscribed_events"),
+        timeout=60,
+        what="log subscription filter reported in diagnostics",
+    )
+    assert events, "HA reports an empty log subscription"
+    subscription_id = twon.log_subscribe(events, include=-30)
+    twon.log_unsubscribe(subscription_id)
+
+
 def test_keypress_option_defaults_off_without_changing_device_subscription(ha, entry, twon):
     """Default-off HA excludes KeyPressed even when the device supports it."""
     assert (entry.get("options") or {}).get("ring_on_keypress", False) is False

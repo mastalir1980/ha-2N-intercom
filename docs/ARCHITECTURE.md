@@ -195,7 +195,9 @@ Background task `_async_log_listener_loop`:
    calls `async_update_listeners()` so entities update. Diagnostics `event_bus`
    reports the active subscription's bus types and counts since setup, without
    user data; bus firing does not depend on the doorbell entity being enabled.
-5. Při chybě/odpojení: exponenciální backoff (5 s → max 60 s) a re-subscribe.
+5. On a failed pull, resubscribe immediately and request up to 30 seconds of
+   history, skipping events already processed. Repeated failures use
+   exponential backoff (5 to 60 seconds), reset by a successful pull.
    `DeviceState=startup` (reboot) → naplánuje full refresh.
 
 ### 3. Polling (záchranná síť)

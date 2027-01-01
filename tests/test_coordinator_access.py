@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from _stubs import EventBus
 from test_coordinator import load_coordinator_module
+from test_event import FakeConfigEntry, load_event_module
 
 BASE_EVENTS = [
     "CallStateChanged",
@@ -91,7 +92,7 @@ class _FakeAPI:
             raise self.snapshot
         return self.snapshot
 
-    async def async_subscribe_log(self, events):
+    async def async_subscribe_log(self, events, *, include_seconds=None):
         self.subscriptions.append(list(events))
         return len(self.subscriptions)
 
@@ -780,6 +781,76 @@ class AccessBusEventTests(_CoordinatorTestCase):
         )
         self.assertEqual(coordinator.data.last_access_event.event_type, "AccessTaken")
         coordinator.async_update_listeners.assert_called_once()
+
+    async def test_catch_up_processes_qr_events_and_skips_replayed_side_effects(self) -> None:
+        event_module, _ = load_event_module()
+        api = _FakeAPI(log_caps=[
+            *BASE_EVENTS, "KeyPressed", "CardEntered", "CodeEntered",
+            "UserAuthenticated", "CodeScanned",
+        ])
+        c, hass, _ = self._make(api, ring_on_keypress=True, ring_snapshot_enabled=True)
+        c.async_add_listener = Mock(return_value=Mock())
+        entry = FakeConfigEntry(c)
+        access = event_module.TwoNIntercomAccessEvent(c, entry)
+        doorbell = event_module.TwoNIntercomDoorbellEvent(c, entry)
+        for entity in (access, doorbell):
+            entity._trigger_event = Mock(wraps=entity._trigger_event)
+            await entity.async_added_to_hass()
+        c.async_update_listeners.side_effect = doorbell._handle_coordinator_update
+
+        ring = {"id": 100, **self._event("KeyPressed", key="%1")}
+        card = {"id": 101, **self._event("CardEntered", valid=False)}
+        bad = {"id": 102, **self._event("InputChanged", port="malformed")}
+        # Lower IDs must not cause these events to be mistaken for replays.
+        qr = {"id": 1, **self._event("CodeEntered", valid=True, session=7, ap=0)}
+        auth = {"id": 2, **self._event("UserAuthenticated", session=7, ap=0)}
+        process_log_event = c._process_log_event
+        dispatched = []
+
+        def dispatch(event):
+            dispatched.append(event)
+            if event == bad:
+                raise ValueError("untrusted event parameters")
+            return process_log_event(event)
+
+        async def pull(sub_id, timeout):
+            if sub_id == 1:
+                if api.async_pull_log.await_count == 1:
+                    return [ring, card, bad]
+                await hass.drain()
+                self.assertIsNone(c.last_access_snapshot)
+                self.assertEqual(len(api.snapshot_calls), 1)
+                api.snapshot = b"qr-jpeg"
+                raise self.module.TwoNLogPullError("timeout")
+            c._log_listener_stopped = True
+            return [ring, card, bad, qr, auth, qr, auth]
+
+        c._process_log_event = dispatch
+        api.async_pull_log = AsyncMock(side_effect=pull)
+        with self.assertLogs(self.module._LOGGER, "DEBUG") as logs:
+            await c._async_log_listener_loop()
+            await hass.drain()
+
+        self.assertNotIn("untrusted event parameters", "\n".join(logs.output))
+        self.assertNotIn("CodeScanned", c.subscribed_log_events)
+        self.assertEqual(dispatched, [ring, card, bad, qr, auth])
+        self.assertEqual(c.ring_count, 1)
+        doorbell._trigger_event.assert_called_once()
+        self.assertEqual(
+            [payload["type"] for _, payload in hass.bus.events],
+            ["ring", "card_entered", "code_entered", "user_authenticated"],
+        )
+        self.assertEqual(
+            [call.args[0] for call in access._trigger_event.call_args_list],
+            ["card_entered", "code_entered", "user_authenticated"],
+        )
+        self.assertEqual(access._trigger_event.call_args.args[1]["credential_type"], "code")
+        self.assertTrue(access._trigger_event.call_args.args[1]["granted"])
+        self.assertEqual(c.data.last_access_event.event_type, "UserAuthenticated")
+        self.assertEqual(c.data.last_access_snapshot, b"qr-jpeg")
+        self.assertEqual(c.data.last_access_credential_type, "code")
+        self.assertEqual(c.ring_snapshot, b"jpeg-1")
+        self.assertEqual(len(api.snapshot_calls), 2)
 
     async def test_names_use_event_then_directory_without_backfill_refiring(self) -> None:
         api = _FakeAPI(users=[{"uuid": "USER-1", "name": "Directory Visitor"}])

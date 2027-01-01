@@ -130,8 +130,11 @@ class TwoN:
     def log_caps(self) -> list[str]:
         return list(self._get("/api/log/caps").get("events", []))
 
-    def log_subscribe(self, events: list[str]) -> int:
-        return int(self._get("/api/log/subscribe", filter=",".join(events))["id"])
+    def log_subscribe(self, events: list[str], *, include: int | None = None) -> int:
+        params: dict[str, Any] = {"filter": ",".join(events)}
+        if include is not None:
+            params["include"] = include
+        return int(self._get("/api/log/subscribe", **params)["id"])
 
     def log_pull(self, sub_id: int, timeout: int = 0) -> list[dict[str, Any]]:
         return list(self._get("/api/log/pull", id=sub_id, timeout=timeout).get("events", []))

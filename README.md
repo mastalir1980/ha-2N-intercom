@@ -876,8 +876,8 @@ are called. Firmware installation is performed by the user in the device web UI.
 
 The integration uses two data channels:
 
-- **Event subscriptions (primary)** — `/api/log/subscribe` + `/api/log/pull` long-poll loop. Subscribes to `CallStateChanged`, `CallSessionStateChanged`, `SwitchStateChanged`, `InputChanged`, `OutputChanged`, `RegistrationStateChanged`, `ConfigurationChanged`, `CapabilitiesChanged`, `DeviceState`, (when available) `MotionDetected`, and the access-control events plus `DirectoryChanged` that the device lists in `/api/log/caps`. State changes arrive within ~1 second. The listener auto-resubscribes with exponential backoff on failures and forces a full baseline refresh after each reconnect
-- **Backup polling (safety net)** — the coordinator polls status endpoints (`switch/status`, `io/status`, `phone/status`, `call/status`, `system/info`) at the configured interval (default 60 seconds). This catches any events missed during subscription gaps, including installed firmware changes, but does not perform ring detection — ring detection is exclusively event-driven
+- **Event subscriptions (primary)** — `/api/log/subscribe` + `/api/log/pull` long-poll loop. Subscribes to `CallStateChanged`, `CallSessionStateChanged`, `SwitchStateChanged`, `InputChanged`, `OutputChanged`, `RegistrationStateChanged`, `ConfigurationChanged`, `CapabilitiesChanged`, `DeviceState`, (when available) `MotionDetected`, and the access-control events plus `DirectoryChanged` that the device lists in `/api/log/caps`. State changes arrive within ~1 second. After a failed pull, the listener resubscribes and requests up to 30 seconds of recent events, skipping duplicates. It forces a full baseline refresh after each reconnect
+- **Backup polling (safety net)** — the coordinator polls status endpoints (`switch/status`, `io/status`, `phone/status`, `call/status`, `system/info`) at the configured interval (default 60 seconds). This picks up state changes missed during subscription gaps, including installed firmware changes. Polling does not reconstruct events such as rings
 - **Static caps** — `switch/caps`, `io/caps`, and camera transport info are fetched once at setup and cached. Switch caps are also refreshed on `ConfigurationChanged` / `CapabilitiesChanged` events and after each successful log (re)subscription. Polling refreshes switch caps only when uncached or at least 10 minutes after the last successful fetch, regardless of the scan interval; failed refreshes retain the cache and can retry on subsequent polls
 - **Firmware catalog** — the update entity uses a separate six-hour timer and HA's shared HTTP session, never the device's authenticated session. Catalog failures do not affect the coordinator or log subscription
 
@@ -924,7 +924,7 @@ The integration uses two data channels:
 - Open the integration's diagnostics; the log subscription id should be set
 - Press the button and watch `event.<intercom>_doorbell` — a new timestamp with `event_type: ring` should appear within ~1 s
 - If a specific Called ID does not ring, enable debug logging for `custom_components.2n_intercom`. Every call event records its state, direction/originator, session, canonical peers, configured canonical filter (`all` for All calls) and decision (`rang`, `filtered by peer` or `not a ring`). Only intercom-started calls ring, even with `All calls`
-- If the subscription is down, the listener retries with exponential backoff (up to ~60 s). Ring events during a subscription gap are lost
+- Repeated failures back off up to 60 seconds. A short gap can be recovered when the intercom supports log history, but rings outside the catch-up window or during a Home Assistant restart may be lost
 
 ### Entities are missing or unavailable although the device is reachable
 
