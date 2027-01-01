@@ -21,17 +21,23 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 _KINDS = {"ring", "access-granted", "access-denied"}
 _DATE_FOLDER = re.compile(r"\d{4}-\d{2}-\d{2}")
-_RING_FILE = re.compile(r"(\d{6})-ring(?:-(\d+))?\.jpg")
+
+
+def resolve_media_location(media_dirs: dict[str, str]) -> tuple[str, Path] | None:
+    """Prefer My media's local root, otherwise use an unambiguous root."""
+    if "local" in media_dirs:
+        key = "local"
+    elif len(media_dirs) == 1:
+        key = next(iter(media_dirs))
+    else:
+        return None
+    return (key, Path(media_dirs[key])) if media_dirs[key] else None
 
 
 def resolve_media_root(media_dirs: dict[str, str]) -> Path | None:
-    """Prefer My media's local root, otherwise use an unambiguous root."""
-    if "local" in media_dirs:
-        return Path(media_dirs["local"]) if media_dirs["local"] else None
-    if len(media_dirs) == 1:
-        value = next(iter(media_dirs.values()))
-        return Path(value) if value else None
-    return None
+    """Return the filesystem root selected for event picture storage."""
+    location = resolve_media_location(media_dirs)
+    return location[1] if location is not None else None
 
 
 def device_folder_name(title: str) -> str:
@@ -139,29 +145,28 @@ def cleanup_pictures(device_dir: Path, older_than: datetime) -> int:
     return removed
 
 
-def newest_ring_picture(device_dir: Path) -> tuple[bytes, datetime] | None:
-    """Read the newest named ring JPEG, using its mtime as tz-aware UTC."""
+def newest_picture(device_dir: Path, kind: str) -> tuple[bytes, datetime, Path] | None:
+    """Read the newest JPEG of this kind, using its mtime as tz-aware UTC."""
+    if kind not in _KINDS:
+        raise ValueError("Unknown event picture kind")
+    file_pattern = re.compile(rf"(\d{{6}})-{re.escape(kind)}(?:-(\d+))?\.jpg")
     try:
-        candidates = [
-            path for path in _picture_files(device_dir) if _RING_FILE.fullmatch(path.name)
-        ]
+        candidates = []
+        for path in _picture_files(device_dir):
+            if match := file_pattern.fullmatch(path.name):
+                order = (path.parent.name, match[1], int(match[2] or 1))
+                candidates.append((order, path))
 
-        def picture_order(path: Path) -> tuple[str, str, int]:
-            match = _RING_FILE.fullmatch(path.name)
-            assert match is not None
-            return path.parent.name, match[1], int(match[2] or 1)
-
-        for path in sorted(candidates, key=picture_order, reverse=True):
+        for _, path in sorted(candidates, key=lambda item: item[0], reverse=True):
             try:
                 data = path.read_bytes()
                 if data:
-                    return data, datetime.fromtimestamp(
-                        path.stat().st_mtime, timezone.utc
-                    )
+                    timestamp = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+                    return data, timestamp, path
             except OSError:
-                _LOGGER.debug("Could not read a saved ring picture")
+                _LOGGER.debug("Could not read a saved event picture")
     except OSError:
-        _LOGGER.debug("Could not scan the saved ring pictures")
+        _LOGGER.debug("Could not scan the saved event pictures")
     return None
 
 
@@ -179,11 +184,13 @@ def is_writable(root: Path) -> bool:
 
 def _save_picture(
     root: Path, folder: str, kind: str, local_time: datetime, data: bytes
-) -> bool:
+) -> Path | None:
     try:
-        return write_picture(build_picture_path(root, folder, kind, local_time), data)
+        path = build_picture_path(root, folder, kind, local_time)
+        relative_path = path.relative_to(root.resolve())
+        return relative_path if write_picture(path, data) else None
     except (OSError, ValueError):
-        return False
+        return None
 
 
 class EventPictureStore:
@@ -193,11 +200,11 @@ class EventPictureStore:
         self,
         hass: HomeAssistant,
         entry: ConfigEntry,
-        media_root: Path | None,
+        media_location: tuple[str, Path] | None,
         retention_days: int,
     ) -> None:
         self.hass = hass
-        self.media_root = media_root
+        self._media_location = media_location
         self.device_folder = device_folder_name(entry.title)
         self.retention_days = retention_days
         self.enabled = False
@@ -210,8 +217,8 @@ class EventPictureStore:
             return
         self._initialized = True
         self.enabled = (
-            self.media_root is not None
-            and await self.hass.async_add_executor_job(is_writable, self.media_root)
+            self._media_location is not None
+            and await self.hass.async_add_executor_job(is_writable, self._media_location[1])
         )
         if not self.enabled:
             _LOGGER.warning("Event pictures disabled: no writable Home Assistant media folder")
@@ -229,38 +236,51 @@ class EventPictureStore:
         self._last_capture = now
         return True
 
-    async def async_save(self, kind: str, data: bytes) -> None:
-        """Save without exposing paths, credentials, or OS error text in logs."""
-        if not self.enabled or self.media_root is None:
-            return
+    @staticmethod
+    def _media_id(key: str, relative_path: Path) -> str:
+        return f"media-source://media_source/{key}/{relative_path.as_posix()}"
+
+    async def async_save(self, kind: str, data: bytes) -> str | None:
+        """Return the media source ID on a successful write."""
+        if not self.enabled or self._media_location is None:
+            return None
         from homeassistant.util import dt as dt_util
 
+        key, root = self._media_location
         try:
-            saved = await self.hass.async_add_executor_job(
-                _save_picture, self.media_root, self.device_folder,
+            saved_path = await self.hass.async_add_executor_job(
+                _save_picture, root, self.device_folder,
                 kind, dt_util.now(), data,
             )
         except OSError:
-            saved = False
-        if not saved:
+            saved_path = None
+        if saved_path is None:
             _LOGGER.warning("Could not save an event picture")
+            return None
+        return self._media_id(key, saved_path)
 
     async def async_cleanup(self, _now: datetime | None = None) -> None:
         """Apply retention outside the event loop."""
-        if not self.enabled or self.media_root is None:
+        if not self.enabled or self._media_location is None:
             return
         from homeassistant.util import dt as dt_util
 
+        _, root = self._media_location
         await self.hass.async_add_executor_job(
             cleanup_pictures,
-            self.media_root / EVENT_PICTURE_FOLDER / self.device_folder,
+            root / EVENT_PICTURE_FOLDER / self.device_folder,
             dt_util.utcnow() - timedelta(days=self.retention_days),
         )
 
-    async def async_load_newest_ring(self) -> tuple[bytes, datetime] | None:
-        """Restore the image cache without using access pictures."""
-        if not self.enabled or self.media_root is None:
+    async def async_load_newest(self, kind: str) -> tuple[bytes, datetime, str] | None:
+        """Load the image, its timestamp, and the media source ID for this kind."""
+        if not self.enabled or self._media_location is None:
             return None
-        return await self.hass.async_add_executor_job(
-            newest_ring_picture, self.media_root / EVENT_PICTURE_FOLDER / self.device_folder
+        key, root = self._media_location
+        picture = await self.hass.async_add_executor_job(
+            newest_picture, root / EVENT_PICTURE_FOLDER / self.device_folder, kind
         )
+        if picture is None:
+            return None
+        data, timestamp, path = picture
+        return data, timestamp, self._media_id(key, path.relative_to(root))

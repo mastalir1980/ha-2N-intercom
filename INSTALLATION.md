@@ -72,6 +72,7 @@ After setup you should see:
 
 - `camera.<name>_camera` — JPEG snapshots and a native MJPEG live view (no ffmpeg)
 - `image.<name>_last_ring` — snapshot captured at the last ring, created when the camera is enabled; a failed capture keeps the previous image
+- `image.<name>_last_access` — snapshot captured at the last granted access, including API access; requires an enabled camera but not event picture saving
 - `event.<name>_doorbell` — one `ring` event per intercom-started ring, with the `button` attribute (call-button number) when the device reports it
 - `binary_sensor.<name>_input_1` — real device input state
 - Additional input and tamper binary sensors for the ports reported by the device, including extension modules (enabled by default)
@@ -129,7 +130,7 @@ Options added in v1.6.0, all off by default:
 | Step | Option | Default | Purpose |
 |---|---|---|---|
 | Device | **Ring on call-button press** (`ring_on_keypress`) | Off | Also ring when a call button is pressed but starts no call (`KeyPressed`), for example a button with no call destination. Keypad keys never ring and the Called ID filter does not apply to button presses. Takes effect only when the device lists `KeyPressed` in `/api/log/caps` |
-| Camera | **Save event pictures** (`save_event_pictures`) | Off | Save a JPEG for every ring and every card, keypad-code, mobile-key or fingerprint access attempt to **Media → My media → 2n_intercom** |
+| Camera | **Save event pictures** (`save_event_pictures`) | Off | Save JPEGs from rings, card/code/mobile key/fingerprint attempts and granted API access to **Media → My media → 2n_intercom**, at most one every 10 seconds |
 | Camera | **Keep pictures for (days)** (`event_picture_retention_days`) | *(none)* | Required before saving can be enabled: 1-365 days, older pictures are deleted automatically |
 
 Saved pictures show people: every Home Assistant user with media access can see

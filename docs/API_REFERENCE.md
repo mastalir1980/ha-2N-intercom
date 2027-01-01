@@ -123,6 +123,7 @@ Mapování událost → akce koordinátoru:
 | `ApiAccessRequested` | `last_access_event` (credential `api`, výsledek grant_access) | `api_access_requested` |
 | `DirectoryChanged` | zahodí cache jmen z `dir/query` | None |
 | První započítané zazvonění | snímek `camera/snapshot` → entita `image.*_last_ring` (jen se zapnutou kamerou) | No additional event |
+| Granted card, code, mobile key, fingerprint or API access (`valid`) | `camera/snapshot` → `image.*_last_access` when the camera is enabled; also saved as `access-granted` if saving is on and the storage window allows it | No additional event |
 
 The bus fires immediately for every accepted access log event, not just the last
 event of a pull batch. Every payload includes `device_id`, `config_entry_id`,

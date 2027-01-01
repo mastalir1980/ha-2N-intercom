@@ -191,6 +191,8 @@ class FakeCoordinator:
         self.bus_events_fired = {}
         self.ring_snapshot = None
         self.ring_snapshot_time = None
+        self.last_access_snapshot = None
+        self.last_access_snapshot_time = None
 
     @property
     def camera_transport_info(self):
@@ -241,6 +243,7 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("device", result)
         self.assertIn("call_state", result)
         self.assertIn("camera_transport", result)
+        self.assertEqual(result["last_access_snapshot"], {"captured": False, "time": None})
 
     async def test_diagnostics_redacts_credentials(self) -> None:
         diag_module = self.diag_module
@@ -544,6 +547,9 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         )
         coordinator.ring_snapshot = b"jpeg"
         coordinator.ring_snapshot_time = datetime(2026, 1, 2, tzinfo=timezone.utc)
+        coordinator.last_access_snapshot = b"private-access-picture"
+        coordinator.last_access_snapshot_time = datetime(2026, 1, 2, 3, 5, tzinfo=timezone.utc)
+        coordinator.last_access_media_content_id = "media-source://private-picture-id"
         entry = FakeConfigEntry()
         entry.options = {"grant_access_user": "abc"}
         entry.runtime_data = coordinator_module.TwoNIntercomRuntimeData(
@@ -567,6 +573,11 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["entry"]["options"]["grant_access_user"], "**REDACTED**")
         self.assertTrue(result["ring_snapshot"]["captured"])
         self.assertNotIn("jpeg", str(result["ring_snapshot"]))
+        self.assertEqual(result["last_access_snapshot"], {
+            "captured": True, "time": "2026-01-02T03:05:00+00:00",
+        })
+        self.assertNotIn("private-access-picture", str(result))
+        self.assertNotIn(coordinator.last_access_media_content_id, str(result))
 
     async def test_event_bus_diagnostics_use_subscription_and_integer_counts_only(self) -> None:
         coordinator_module = sys.modules["custom_components.2n_intercom.coordinator"]

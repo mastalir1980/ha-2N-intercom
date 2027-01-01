@@ -59,6 +59,9 @@
     "image": {
       "last_ring": {
         "default": "mdi:doorbell-video"
+      },
+      "last_access": {
+        "default": "mdi:door-open"
       }
     }
   },

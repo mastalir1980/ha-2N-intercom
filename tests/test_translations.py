@@ -141,6 +141,7 @@ class TranslationConsistencyTests(unittest.TestCase):
                     {"config_entry_id", "access_point", "user"},
                 )
                 self.assertIn("last_ring", data["entity"]["image"])
+                self.assertTrue(data["entity"]["image"]["last_access"]["name"].strip())
                 self.assertEqual(
                     set(data["selector"]["access_point"]["options"]), {"0", "1"}
                 )
@@ -152,6 +153,7 @@ class TranslationConsistencyTests(unittest.TestCase):
     def test_icons_cover_new_entities_and_services(self) -> None:
         icons = _load("icons.json")
         self.assertEqual(icons["entity"]["image"]["last_ring"]["default"], "mdi:doorbell-video")
+        self.assertEqual(icons["entity"]["image"]["last_access"]["default"], "mdi:door-open")
         self.assertEqual(icons["services"]["grant_access"], "mdi:door-open")
         self.assertEqual(set(icons["services"]), set(self.strings["services"]))
 

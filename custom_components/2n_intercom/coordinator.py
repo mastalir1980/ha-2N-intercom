@@ -231,6 +231,10 @@ class TwoNIntercomData:
     last_access_event: AccessEvent | None = None
     ring_snapshot: bytes | None = None
     ring_snapshot_time: datetime | None = None
+    last_access_snapshot: bytes | None = None
+    last_access_snapshot_time: datetime | None = None
+    last_access_credential_type: str | None = None
+    last_access_media_content_id: str | None = None
 
 
 class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type: ignore[misc]
@@ -327,10 +331,16 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
         self._directory_names: dict[str, str] = {}
         self._directory_refresh_task: asyncio.Task[None] | None = None
         self._directory_last_refresh: float | None = None
-        # Last-ring snapshot
+        # Event snapshots share the camera option and presence check.
         self._ring_snapshot_enabled = ring_snapshot_enabled
         self._ring_snapshot: bytes | None = None
         self._ring_snapshot_time: datetime | None = None
+        self._last_access_snapshot: bytes | None = None
+        self._last_access_snapshot_time: datetime | None = None
+        self._last_access_credential_type: str | None = None
+        self._last_access_media_content_id: str | None = None
+        self._last_access_capture_sequence = 0
+        self._last_access_shown_sequence = 0
         self.picture_store = picture_store
         # Optional ring on a physical call-button press (KeyPressed)
         self._ring_on_keypress = ring_on_keypress
@@ -889,14 +899,29 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
             ACCESS_BUS_EVENT_TYPES[event_name], self._last_access_event.timestamp, data
         )
         if (
-            event_name in {"CardEntered", "CodeEntered", "MobKeyEntered", "FingerEntered"}
-            and granted is not None
-            and self.picture_store is not None
+            self._ring_snapshot_enabled
             and self.camera_present is not False
-            and self.picture_store.try_reserve()
+            and event_name in _CREDENTIAL_EVENTS
+            and (granted or event_name != "ApiAccessRequested")
         ):
-            kind = "access-granted" if granted else "access-denied"
-            self.hass.async_create_task(self._async_capture_event_picture(kind))
+            store = self.picture_store
+            if store is not None and not store.try_reserve():
+                store = None
+            if granted:
+                # Count in log order, even when timestamps tie or tasks finish out of order.
+                self._last_access_capture_sequence += 1
+                self.hass.async_create_task(
+                    self._async_capture_event_picture(
+                        "access-granted",
+                        store,
+                        sequence=self._last_access_capture_sequence,
+                        credential_type=credential_type,
+                    )
+                )
+            elif store is not None:
+                self.hass.async_create_task(
+                    self._async_capture_event_picture("access-denied", store)
+                )
         return True
 
     def _resolve_user_name(
@@ -1008,11 +1033,15 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
         if reserved and store is not None:
             self.hass.async_create_task(store.async_save("ring", snapshot))
 
-    async def _async_capture_event_picture(self, kind: str) -> None:
-        """Capture a credential attempt without changing the last-ring image."""
-        store = self.picture_store
-        if store is None:
-            return
+    async def _async_capture_event_picture(
+        self,
+        kind: str,
+        store: EventPictureStore | None,
+        *,
+        sequence: int | None = None,
+        credential_type: str | None = None,
+    ) -> None:
+        """Use one snapshot for the last-access image and reserved history slot."""
         transport_info = self._camera_transport_info
         source = transport_info.source if transport_info is not None else None
         try:
@@ -1023,7 +1052,18 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
         if not snapshot:
             _LOGGER.debug("Device returned no access event picture")
             return
-        await store.async_save(kind, snapshot)
+        captured_at = dt_util.utcnow()
+        media_id = await store.async_save(kind, snapshot) if store is not None else None
+        # Compare with the shown picture, not the newest request: a newer capture
+        # that is still running or failed must not discard this one.
+        if sequence is None or sequence < self._last_access_shown_sequence:
+            return
+        self._last_access_shown_sequence = sequence
+        self._last_access_snapshot = snapshot
+        self._last_access_snapshot_time = captured_at
+        self._last_access_credential_type = credential_type
+        self._last_access_media_content_id = media_id
+        self._publish_event_state()
 
     def _publish_event_state(self) -> None:
         """Push event-driven state into ``self.data`` and notify listeners."""
@@ -1042,6 +1082,10 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
                 last_access_event=self._last_access_event,
                 ring_snapshot=self._ring_snapshot,
                 ring_snapshot_time=self._ring_snapshot_time,
+                last_access_snapshot=self._last_access_snapshot,
+                last_access_snapshot_time=self._last_access_snapshot_time,
+                last_access_credential_type=self._last_access_credential_type,
+                last_access_media_content_id=self._last_access_media_content_id,
             )
         if hasattr(self, "async_update_listeners"):
             self.async_update_listeners()
@@ -1707,6 +1751,10 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
                 last_access_event=self._last_access_event,
                 ring_snapshot=self._ring_snapshot,
                 ring_snapshot_time=self._ring_snapshot_time,
+                last_access_snapshot=self._last_access_snapshot,
+                last_access_snapshot_time=self._last_access_snapshot_time,
+                last_access_credential_type=self._last_access_credential_type,
+                last_access_media_content_id=self._last_access_media_content_id,
             )
             
         except TwoNAuthenticationError as err:
@@ -2046,6 +2094,26 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
     def ring_snapshot_time(self) -> datetime | None:
         """Return when the last-ring JPEG was captured (tz-aware)."""
         return self._ring_snapshot_time
+
+    @property
+    def last_access_snapshot(self) -> bytes | None:
+        """Return the JPEG captured at the last granted access."""
+        return self._last_access_snapshot
+
+    @property
+    def last_access_snapshot_time(self) -> datetime | None:
+        """Return when the last-access JPEG was captured (tz-aware)."""
+        return self._last_access_snapshot_time
+
+    @property
+    def last_access_credential_type(self) -> str | None:
+        """Return the credential type associated with the cached JPEG."""
+        return self._last_access_credential_type
+
+    @property
+    def last_access_media_content_id(self) -> str | None:
+        """Return the media source ID associated with the cached JPEG."""
+        return self._last_access_media_content_id
 
     @property
     def camera_transport_info(self) -> CameraTransportInfo:
