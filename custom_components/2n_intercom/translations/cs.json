@@ -325,6 +325,9 @@
     "grant_access_no_user": {
       "message": "Chybí uživatel pro udělení přístupu. Uveďte user ve volání služby nebo nastavte výchozího uživatele v možnostech integrace."
     },
+    "grant_access_user_not_allowed": {
+      "message": "Přístup jménem jiného než nastaveného výchozího uživatele může udělit jen správce Home Assistantu nebo volání bez ID uživatele Home Assistantu."
+    },
     "grant_access_invalid_access_point": {
       "message": "Neplatný přístupový bod {access_point}. Použijte 0 (vstup) nebo 1 (výstup)."
     },
@@ -379,7 +382,7 @@
     },
     "grant_access": {
       "name": "Udělit přístup",
-      "description": "Otevře přístupový bod přes řízení přístupu 2N jménem uživatele z adresáře. Na rozdíl od přímého sepnutí relé se uplatní přístupová práva uživatele a průchod se zapíše do logu zařízení.",
+      "description": "Otevře přístupový bod přes řízení přístupu 2N jménem uživatele z adresáře. Na rozdíl od přímého sepnutí relé se uplatní přístupová práva uživatele a průchod se zapíše do logu zařízení. Pouze správci Home Assistantu nebo volání bez ID uživatele Home Assistantu mohou použít jiného uživatele z adresáře nebo jej uvést, pokud výchozí uživatel není nastaven. Skript spuštěný uživatelem bez oprávnění správce si ponechává jeho oprávnění.",
       "fields": {
         "config_entry_id": {
           "name": "ID konfigurace",

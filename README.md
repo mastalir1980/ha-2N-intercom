@@ -566,6 +566,8 @@ Requirements:
 - **Device privilege** — see [HTTP API account privileges](#http-api-account-privileges) for the grant-access permission. Without it the service reports that the account may not grant access.
 - The access point must be enabled on the device.
 
+Any Home Assistant user can use the configured default. Omit `user` or pass the same UUID; the comparison ignores case and surrounding spaces. Only an administrator or a call with no Home Assistant user ID (for example, a system-triggered automation) may specify a different directory user or supply one when no default is configured. A script started by a non-admin keeps that user's context, so it cannot override the default either.
+
 The service never reports success when the door did not open: a denial (`accessGranted: false`, e.g. `invalidCredential`, `accessBlocked`, `invalidAp`) raises an error including the device's reason.
 
 ```yaml

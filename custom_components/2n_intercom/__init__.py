@@ -12,7 +12,7 @@ from homeassistant.const import (
     CONF_USERNAME,
     EVENT_HOMEASSISTANT_STOP,
 )
-from homeassistant.core import Event, HomeAssistant
+from homeassistant.core import Event, HomeAssistant, ServiceCall
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
@@ -267,6 +267,26 @@ def _resolve_grant_user(
     )
 
 
+async def _async_check_grant_user_override(
+    hass: HomeAssistant, entry: ConfigEntry, user_id: str | None, user: str
+) -> None:
+    """Require an administrator for a user-context override of the default."""
+    if user_id is None:
+        return
+    default_user = _get_option(entry, CONF_GRANT_ACCESS_USER)
+    if (
+        isinstance(default_user, str)
+        and user.casefold() == default_user.strip().casefold()
+    ):
+        return
+    caller = await hass.auth.async_get_user(user_id)
+    if caller is None or not caller.is_admin:
+        raise ServiceValidationError(
+            translation_domain=DOMAIN,
+            translation_key="grant_access_user_not_allowed",
+        )
+
+
 async def _async_grant_access(
     runtime: TwoNIntercomRuntimeData, access_point: int, user: str
 ) -> None:
@@ -461,7 +481,7 @@ def _register_call_services(hass: HomeAssistant) -> None:
                 },
             )
 
-    async def _async_grant_access_service(call: Any) -> None:
+    async def _async_grant_access_service(call: ServiceCall) -> None:
         """Ask the device to grant access on behalf of a directory user.
 
         Unlike the relay switches this goes through the device's access
@@ -472,6 +492,9 @@ def _register_call_services(hass: HomeAssistant) -> None:
         runtime: TwoNIntercomRuntimeData = entry.runtime_data
         access_point = _resolve_access_point(service_data)
         user = _resolve_grant_user(entry, service_data)
+        requested_user = service_data.get("user")
+        if isinstance(requested_user, str) and requested_user.strip():
+            await _async_check_grant_user_override(hass, entry, call.context.user_id, user)
         await _async_grant_access(runtime, access_point, user)
 
     hass.services.async_register(DOMAIN, "answer_call", _async_answer_call)

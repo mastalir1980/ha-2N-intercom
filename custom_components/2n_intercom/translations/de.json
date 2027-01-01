@@ -325,6 +325,9 @@
     "grant_access_no_user": {
       "message": "Kein Benutzer für die Zutrittsfreigabe. Geben Sie user im Dienstaufruf an oder legen Sie einen Standardbenutzer in den Integrationsoptionen fest."
     },
+    "grant_access_user_not_allowed": {
+      "message": "Nur Home Assistant-Administratoren oder Aufrufe ohne Home Assistant-Benutzer-ID dürfen Zutritt im Namen eines anderen als des konfigurierten Standardbenutzers gewähren."
+    },
     "grant_access_invalid_access_point": {
       "message": "Ungültiger Zugangspunkt {access_point}. Verwenden Sie 0 (Eingang) oder 1 (Ausgang)."
     },
@@ -379,7 +382,7 @@
     },
     "grant_access": {
       "name": "Zutritt gewähren",
-      "description": "Einen Zugangspunkt über die 2N-Zutrittskontrolle im Namen eines Verzeichnisbenutzers öffnen. Anders als beim direkten Schalten eines Relais gelten die Zutrittsrechte des Benutzers und der Zutritt wird im Geräteprotokoll erfasst.",
+      "description": "Einen Zugangspunkt über die 2N-Zutrittskontrolle im Namen eines Verzeichnisbenutzers öffnen. Anders als beim direkten Schalten eines Relais gelten die Zutrittsrechte des Benutzers und der Zutritt wird im Geräteprotokoll erfasst. Nur Home Assistant-Administratoren oder Aufrufe ohne Home Assistant-Benutzer-ID dürfen einen anderen Verzeichnisbenutzer wählen oder einen angeben, wenn kein Standardbenutzer konfiguriert ist. Ein von einem Benutzer ohne Administratorrechte gestartetes Skript behält dessen Berechtigungen.",
       "fields": {
         "config_entry_id": {
           "name": "Konfigurations-ID",

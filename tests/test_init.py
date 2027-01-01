@@ -895,8 +895,9 @@ class IntegrationSetupTests(unittest.IsolatedAsyncioTestCase):
         answer_call = hass.services.handlers[(const_module.DOMAIN, "answer_call")]
         hangup_call = hass.services.handlers[(const_module.DOMAIN, "hangup_call")]
 
-        await answer_call(types.SimpleNamespace(data={}))
-        await hangup_call(types.SimpleNamespace(data={"reason": "busy"}))
+        context = types.SimpleNamespace(user_id="non-admin")
+        await answer_call(types.SimpleNamespace(data={}, context=context))
+        await hangup_call(types.SimpleNamespace(data={"reason": "busy"}, context=context))
 
         stored = entry.runtime_data
         self.assertEqual(stored.api.answer_calls, ["session-123"])
@@ -1982,6 +1983,9 @@ class GrantAccessFakeAPI(FakeAPI):
 class GrantAccessServiceTests(unittest.IsolatedAsyncioTestCase):
     """Tests for the 2n_intercom.grant_access service."""
 
+    DEFAULT_USER = "00000000-0000-4000-8000-0000000000ab"
+    OTHER_USER = "00000000-0000-4000-8000-0000000000cd"
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.init_module = load_init_module()
@@ -2003,6 +2007,13 @@ class GrantAccessServiceTests(unittest.IsolatedAsyncioTestCase):
             options=options,
         )
         hass = FakeHass([entry])
+        self.get_user = AsyncMock(
+            side_effect={
+                "admin": types.SimpleNamespace(is_admin=True),
+                "non-admin": types.SimpleNamespace(is_admin=False),
+            }.get
+        )
+        hass.auth = types.SimpleNamespace(async_get_user=self.get_user)
         await self.init_module.async_setup(hass, {})
         await self.init_module.async_setup_entry(hass, entry)
         api = GrantAccessFakeAPI(grant_outcome=grant_outcome)
@@ -2010,41 +2021,91 @@ class GrantAccessServiceTests(unittest.IsolatedAsyncioTestCase):
         handler = hass.services.handlers[(self.const_module.DOMAIN, "grant_access")]
         return handler, api
 
+    @staticmethod
+    def _call(data, *, user_id=None, parent_id=None):
+        return types.SimpleNamespace(
+            data=data,
+            context=types.SimpleNamespace(user_id=user_id, parent_id=parent_id),
+        )
+
     async def test_grant_access_uses_service_user_and_default_entry_ap(self) -> None:
         handler, api = await self._setup()
-        await handler(types.SimpleNamespace(data={"user": " UUID-1 "}))
+        await handler(self._call({"user": " UUID-1 "}))
         self.assertEqual(api.grant_calls, [(0, "UUID-1")])
+        self.get_user.assert_not_awaited()
 
     async def test_grant_access_exit_access_point(self) -> None:
         handler, api = await self._setup()
-        await handler(types.SimpleNamespace(data={"user": "u", "access_point": 1}))
-        await handler(types.SimpleNamespace(data={"user": "u", "access_point": "1"}))
-        await handler(types.SimpleNamespace(data={"user": "u", "access_point": 1.0}))
+        for access_point in (1, "1", 1.0):
+            await handler(self._call({"user": "u", "access_point": access_point}))
         self.assertEqual(api.grant_calls, [(1, "u"), (1, "u"), (1, "u")])
 
     async def test_grant_access_rejects_invalid_access_point(self) -> None:
         handler, api = await self._setup()
         for bad in (2, -1, "entry", True, 0.5):
             with self.assertRaises(self.exceptions.ServiceValidationError) as ctx:
-                await handler(types.SimpleNamespace(data={"user": "u", "access_point": bad}))
+                await handler(self._call({"user": "u", "access_point": bad}, user_id="non-admin"))
             self.assertEqual(ctx.exception.translation_key, "grant_access_invalid_access_point")
         self.assertEqual(api.grant_calls, [])
 
-    async def test_grant_access_falls_back_to_configured_user(self) -> None:
-        handler, api = await self._setup(options={"grant_access_user": "default-uuid"})
-        await handler(types.SimpleNamespace(data={}))
-        await handler(types.SimpleNamespace(data={"user": "  "}))
-        self.assertEqual(api.grant_calls, [(0, "default-uuid"), (0, "default-uuid")])
+    async def test_non_admin_uses_configured_user_when_omitted_or_blank(self) -> None:
+        handler, api = await self._setup(options={"grant_access_user": self.DEFAULT_USER})
+        await handler(self._call({}, user_id="non-admin"))
+        await handler(self._call({"user": "  "}, user_id="non-admin"))
+        self.assertEqual(api.grant_calls, [(0, self.DEFAULT_USER)] * 2)
 
-    async def test_grant_access_service_user_overrides_configured_user(self) -> None:
-        handler, api = await self._setup(options={"grant_access_user": "default-uuid"})
-        await handler(types.SimpleNamespace(data={"user": "other"}))
-        self.assertEqual(api.grant_calls, [(0, "other")])
+    async def test_non_admin_can_pass_default_uuid_ignoring_case_and_space(self) -> None:
+        handler, api = await self._setup(options={"grant_access_user": f" {self.DEFAULT_USER} "})
+        requested = self.DEFAULT_USER.upper()
+        await handler(self._call({"user": f" {requested} "}, user_id="non-admin"))
+        self.assertEqual(api.grant_calls, [(0, requested)])
+
+    async def test_non_admin_override_is_rejected_without_leaking_uuids(self) -> None:
+        cases = (
+            ({"grant_access_user": self.DEFAULT_USER}, None),
+            ({}, None),
+            ({"grant_access_user": self.DEFAULT_USER}, "script-parent"),
+        )
+        for options, parent_id in cases:
+            with self.subTest(default_configured=bool(options), parent_id=parent_id):
+                handler, api = await self._setup(options=options)
+                call = self._call(
+                    {"user": self.OTHER_USER}, user_id="non-admin", parent_id=parent_id
+                )
+                with (
+                    self.assertNoLogs(self.init_module._LOGGER, level="DEBUG"),
+                    self.assertRaises(self.exceptions.ServiceValidationError) as ctx,
+                ):
+                    await handler(call)
+                error = ctx.exception
+                self.assertEqual(error.translation_key, "grant_access_user_not_allowed")
+                self.assertEqual(error.translation_domain, self.const_module.DOMAIN)
+                self.assertIsNone(error.translation_placeholders)
+                for uuid in (self.DEFAULT_USER, self.OTHER_USER):
+                    self.assertNotIn(uuid, str(error).casefold())
+                    self.assertNotIn(uuid, repr(error).casefold())
+                self.assertEqual(api.grant_calls, [])
+                self.get_user.assert_awaited_once_with("non-admin")
+
+    async def test_admin_and_system_can_override_configured_user(self) -> None:
+        handler, api = await self._setup(options={"grant_access_user": self.DEFAULT_USER})
+        for user_id in ("admin", None):
+            await handler(self._call({"user": self.OTHER_USER}, user_id=user_id))
+        self.assertEqual(api.grant_calls, [(0, self.OTHER_USER)] * 2)
+        self.get_user.assert_awaited_once_with("admin")
+
+    async def test_unknown_home_assistant_user_cannot_override_configured_user(self) -> None:
+        handler, api = await self._setup(options={"grant_access_user": self.DEFAULT_USER})
+        with self.assertRaises(self.exceptions.ServiceValidationError) as ctx:
+            await handler(self._call({"user": self.OTHER_USER}, user_id="unknown"))
+        self.assertEqual(ctx.exception.translation_key, "grant_access_user_not_allowed")
+        self.assertEqual(api.grant_calls, [])
+        self.get_user.assert_awaited_once_with("unknown")
 
     async def test_grant_access_without_any_user_raises_validation_error(self) -> None:
         handler, api = await self._setup()
         with self.assertRaises(self.exceptions.ServiceValidationError) as ctx:
-            await handler(types.SimpleNamespace(data={}))
+            await handler(self._call({}, user_id="non-admin"))
         self.assertEqual(ctx.exception.translation_key, "grant_access_no_user")
         self.assertEqual(ctx.exception.translation_domain, self.const_module.DOMAIN)
         self.assertEqual(api.grant_calls, [])
@@ -2055,7 +2116,7 @@ class GrantAccessServiceTests(unittest.IsolatedAsyncioTestCase):
                 grant_outcome=self.api_module.GrantAccessResult(granted=False, reason=reason)
             )
             with self.assertRaises(self.exceptions.HomeAssistantError) as ctx:
-                await handler(types.SimpleNamespace(data={"user": "u"}))
+                await handler(self._call({"user": "u"}))
             self.assertEqual(ctx.exception.translation_key, "grant_access_denied")
             self.assertEqual(ctx.exception.translation_placeholders["reason"], reason)
 
@@ -2064,7 +2125,7 @@ class GrantAccessServiceTests(unittest.IsolatedAsyncioTestCase):
             grant_outcome=self.api_module.GrantAccessResult(granted=False)
         )
         with self.assertRaises(self.exceptions.HomeAssistantError) as ctx:
-            await handler(types.SimpleNamespace(data={"user": "u"}))
+            await handler(self._call({"user": "u"}))
         self.assertEqual(ctx.exception.translation_placeholders["reason"], "unknown")
 
     async def test_grant_access_maps_device_errors_to_translation_keys(self) -> None:
@@ -2093,7 +2154,7 @@ class GrantAccessServiceTests(unittest.IsolatedAsyncioTestCase):
         for error, key in cases:
             handler, _api = await self._setup(grant_outcome=error)
             with self.assertRaises(self.exceptions.HomeAssistantError) as ctx:
-                await handler(types.SimpleNamespace(data={"user": "u"}))
+                await handler(self._call({"user": "u"}))
             self.assertEqual(ctx.exception.translation_key, key, error)
             self.assertEqual(ctx.exception.translation_domain, self.const_module.DOMAIN)
 
