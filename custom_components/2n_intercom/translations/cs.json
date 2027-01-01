@@ -249,6 +249,25 @@
       }
     },
     "event": {
+      "access": {
+        "name": "Přístup",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "card_entered": "Přiložena karta",
+              "code_entered": "Zadán kód",
+              "mobile_key_entered": "Použit mobilní klíč",
+              "fingerprint_entered": "Načten otisk prstu",
+              "user_authenticated": "Uživatel ověřen",
+              "user_rejected": "Uživatel odmítnut",
+              "access_taken": "Průchod zaznamenán",
+              "access_blocked": "Přístup zablokován",
+              "access_limited": "Přístup omezen",
+              "api_access_requested": "Vyžádán přístup přes API"
+            }
+          }
+        }
+      },
       "doorbell": {
         "name": "Zvonek",
         "state_attributes": {

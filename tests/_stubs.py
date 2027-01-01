@@ -250,6 +250,7 @@ def install_event_stubs() -> types.ModuleType:
 
     class EventEntity:
         _attr_event_types: list[str] = []
+        _last_event_triggered = None
         _last_event_type = None
         _last_event_extra_attributes = None
 
@@ -260,9 +261,20 @@ def install_event_stubs() -> types.ModuleType:
         async def async_added_to_hass(self) -> None:
             self.event_added = True
 
+        async def async_internal_added_to_hass(self) -> None:
+            # HA's EventEntity restores during internal add, before async_added_to_hass.
+            restored = await self.async_get_last_state()
+            if restored is not None:
+                (
+                    self._last_event_triggered,
+                    self._last_event_type,
+                    self._last_event_extra_attributes,
+                ) = restored
+
         def _trigger_event(self, event_type, event_attributes=None) -> None:
             if event_type not in self.event_types:
                 raise ValueError(f"Unsupported event type: {event_type}")
+            self._last_event_triggered = sys.modules["homeassistant.util.dt"].utcnow()
             self._last_event_type = event_type
             self._last_event_extra_attributes = event_attributes
 

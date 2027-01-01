@@ -249,6 +249,25 @@
       }
     },
     "event": {
+      "access": {
+        "name": "Zutritt",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "card_entered": "Karte vorgehalten",
+              "code_entered": "Code eingegeben",
+              "mobile_key_entered": "Mobiler Schlüssel vorgezeigt",
+              "fingerprint_entered": "Fingerabdruck gescannt",
+              "user_authenticated": "Benutzer authentifiziert",
+              "user_rejected": "Benutzer abgewiesen",
+              "access_taken": "Zutritt erfolgt",
+              "access_blocked": "Zutritt gesperrt",
+              "access_limited": "Zutritt eingeschränkt",
+              "api_access_requested": "Zutritt per API angefordert"
+            }
+          }
+        }
+      },
       "doorbell": {
         "name": "Klingel",
         "state_attributes": {

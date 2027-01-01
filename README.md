@@ -46,6 +46,7 @@ Home Assistant custom integration for 2N IP Intercom systems with camera, doorbe
 ### Access control
 - **`2n_intercom.grant_access`** service — opens an access point through the device's access control on behalf of a directory user (see [Services](#services))
 - **Access-control events** (card, PIN code, mobile key, fingerprint, authenticated/rejected user, access taken/blocked/limited, API access) are subscribed via the log channel — only those the device lists in `/api/log/caps`. The latest event (type, credential, access point, granted/denied, user name resolved from the directory) is kept by the coordinator and shown in diagnostics. Card numbers, PIN codes and mobile-key ids are never stored
+- **Access event entity** (`event.<intercom>_access`) — shows access events in the device history and can be selected in the automation editor, even with the doorbell disabled. It appears only when `/api/log/caps` lists at least one access event. See the [Access event automation](#access-event-entity)
 - **Automation event bus** — every accepted access event and every counted ring fires `2n_intercom_event`, with person attribution when known (see [Event bus](#event-bus-2n_intercom_event))
 
 ### Door / Gate / Relay control
@@ -576,6 +577,48 @@ The service never reports success when the door did not open: a denial (`accessG
 
 ## Automation Examples
 
+### Access event entity
+
+`event.<intercom>_access` reports the same access types, in the same order, as
+the [event bus](#event-bus-2n_intercom_event). A real access typically produces
+two events: the credential event and then the access decision. On
+`card_entered`, `code_entered` and `fingerprint_entered`, `granted` reflects
+the intercom's `valid` flag: it tells you whether the credential is known,
+not whether access was allowed. Use `user_authenticated` for the authentication
+that opens the door and `user_rejected` for a rejection (with its `reason`
+when provided). There are no synthetic `granted` or `denied` event types.
+
+The entity carries `credential_type`, `access_point`, `direction`, `granted`,
+`reason`, `state` and `user_name`, but no user UUID, session or raw credential.
+**Privacy:** Home Assistant's recorder stores user names in the entity's
+history unless you exclude the entity in `recorder.exclude.entities`. This
+exclusion is separate from the one for the bus event.
+
+To notify on successful access, replace the sample entity ID with yours. The
+condition ignores startup/restore and unavailable transitions but allows
+attribute changes when two events share the same timestamp.
+
+```yaml
+automation:
+  - alias: "Notify when the intercom authenticates a user"
+    triggers:
+      - trigger: state
+        entity_id: event.front_door_access
+    conditions:
+      - condition: template
+        value_template: >-
+          {{ trigger.from_state is not none
+             and trigger.from_state.state != 'unavailable'
+             and trigger.to_state is not none
+             and trigger.to_state.state != 'unavailable'
+             and trigger.to_state.attributes.event_type == 'user_authenticated' }}
+    actions:
+      - action: persistent_notification.create
+        data:
+          message: >-
+            {{ trigger.to_state.attributes.user_name or 'A user' }} authenticated at the intercom.
+```
+
 ### Event bus: `2n_intercom_event`
 
 Listen in **Developer tools → Events**, or use an event trigger. Each accepted
@@ -611,7 +654,7 @@ have the four common keys plus only the known doorbell event attributes.
 | `credential_type` | Access | `card`, `code`, `mobile_key`, `fingerprint`, `api`, or `null` |
 | `access_point` | Access | Integer access point, or `null` |
 | `direction` | Access | Device direction, normalized to lowercase, or `null` |
-| `granted` | Access | `true`, `false`, or `null` when the event does not indicate an outcome |
+| `granted` | Access | `true`, `false`, or `null` if unknown; on credential events this field can reflect credential validity, not the access decision |
 | `reason` | Access | Device rejection reason, or `null` |
 | `state` | Access | `in` / `out` for blocking/limiting, otherwise `null` |
 | `user_uuid` | Access | Lowercase directory UUID, or `null` |
@@ -869,7 +912,7 @@ custom_components/2n_intercom/
 ├── camera.py                # MjpegCamera-based camera platform
 ├── image.py                 # Last-ring snapshot image
 ├── binary_sensor.py         # Input + relay-active + motion sensors
-├── event.py                 # Doorbell ring events + HomeKit camera auto-linking
+├── event.py                 # Doorbell and access events + HomeKit camera auto-linking
 ├── sensor.py                # SIP registration + call state diagnostic sensors
 ├── update.py                # Informational firmware update entity + six-hour timer
 ├── firmware.py              # Unauthenticated public firmware catalog checks

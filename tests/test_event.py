@@ -1,12 +1,13 @@
-"""Unit tests for doorbell events using the real coordinator ring detection."""
+"""Unit tests for event entities using the real coordinator log event handling."""
 
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import sys
 import types
 import unittest
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 from _stubs import ENTITY_PATH, EVENT_PATH, EventBus, install_event_stubs, load_module
 from test_coordinator import (
@@ -33,6 +34,7 @@ def load_event_module():
             self.coordinator = coordinator
             self.hass = coordinator.hass
             self.state_writes = 0
+            self.remove_callbacks = []
 
         @property
         def available(self):
@@ -51,6 +53,9 @@ def load_event_module():
         async def async_will_remove_from_hass(self) -> None:
             self._remove_listener()
 
+        def async_on_remove(self, callback) -> None:
+            self.remove_callbacks.append(callback)
+
         def async_write_ha_state(self) -> None:
             self.state_writes += 1
 
@@ -68,9 +73,13 @@ class FakeConfigEntry:
         self.data = {"name": "Front Door"}
         self.options = {}
         self.runtime_data = types.SimpleNamespace(coordinator=coordinator)
+        self.unload_callbacks = []
+
+    def async_on_unload(self, callback) -> None:
+        self.unload_callbacks.append(callback)
 
 
-class DoorbellEventTests(unittest.IsolatedAsyncioTestCase):
+class _EventTestCase(unittest.IsolatedAsyncioTestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.module, cls.coordinator_module = load_event_module()
@@ -99,6 +108,9 @@ class DoorbellEventTests(unittest.IsolatedAsyncioTestCase):
             listener() for listener in list(listeners)
         ]
         return coordinator
+
+
+class DoorbellEventTests(_EventTestCase):
 
     def _entity(self, coordinator):
         entity = self.module.TwoNIntercomDoorbellEvent(
@@ -142,6 +154,26 @@ class DoorbellEventTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(entity.should_poll)
         self.assertEqual(self.module.PARALLEL_UPDATES, 0)
+
+    async def test_doorbell_setting_prefers_options_and_falls_back_to_entry_data(self) -> None:
+        for data, options, enabled in (
+            ({}, {}, True),
+            ({"enable_doorbell": False}, {}, False),
+            ({"enable_doorbell": True}, {"enable_doorbell": False}, False),
+            ({"enable_doorbell": False}, {"enable_doorbell": True}, True),
+        ):
+            with self.subTest(data=data, options=options):
+                coordinator = self._coordinator()
+                coordinator._log_caps = frozenset({"CardEntered"})
+                entry = FakeConfigEntry(coordinator)
+                entry.data.update(data)
+                entry.options.update(options)
+                added = []
+                await self.module.async_setup_entry(coordinator.hass, entry, added.extend)
+                self.assertEqual(
+                    [entity._attr_unique_id for entity in added],
+                    (["entry-1_doorbell_event"] if enabled else []) + ["entry-1_access_event"],
+                )
 
     async def test_both_call_events_trigger_exactly_once(self) -> None:
         for publish_each in (True, False):
@@ -451,6 +483,166 @@ class DoorbellEventTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(entity.available)
         self.assertEqual(entity.state_writes, 2)
         entity._trigger_event.assert_not_called()
+
+
+class AccessEventTests(_EventTestCase):
+    def _entity(self, coordinator):
+        entity = self.module.TwoNIntercomAccessEvent(coordinator, FakeConfigEntry(coordinator))
+        entity._trigger_event = Mock(wraps=entity._trigger_event)
+        return entity
+
+    async def test_setup_creates_access_on_shared_device_without_doorbell(self) -> None:
+        coordinator = self._coordinator()
+        coordinator._log_caps = frozenset({"ApiAccessRequested"})
+        entry = FakeConfigEntry(coordinator)
+        entry.options["enable_doorbell"] = False
+        added = []
+        await self.module.async_setup_entry(coordinator.hass, entry, added.extend)
+
+        self.assertEqual(len(added), 1)
+        entity = added[0]
+        self.assertIsInstance(entity, self.module.TwoNIntercomAccessEvent)
+        self.assertIsInstance(entity, self.module.TwoNIntercomEntity)
+        self.assertEqual(entity._attr_unique_id, "entry-1_access_event")
+        self.assertEqual(entity._attr_translation_key, "access")
+        self.assertEqual(entity.event_types, list(self.coordinator_module.ACCESS_BUS_EVENT_TYPES.values()))
+        self.assertEqual(entity._attr_device_info, coordinator.get_device_info("entry-1", "Front Door"))
+        self.assertTrue(entity.available)
+        self.assertFalse(entity.should_poll)
+
+    async def test_access_discovered_once_on_caps_retry(self) -> None:
+        for initial in (None, [], ["CallStateChanged", "DirectoryChanged"]):
+            with self.subTest(initial=initial):
+                coordinator = self._coordinator()
+                coordinator.api.async_get_log_caps = AsyncMock(
+                    side_effect=[RuntimeError("temporary") if initial is None else initial,
+                                 ["CardEntered"], ["CardEntered", "UserRejected"]]
+                )
+                await coordinator.async_initialize_static_caches()
+                entry = FakeConfigEntry(coordinator)
+                entry.options["enable_doorbell"] = False
+                add_entities = Mock()
+                await self.module.async_setup_entry(coordinator.hass, entry, add_entities)
+                add_entities.assert_not_called()
+
+                async def subscribe(events):
+                    self.assertIn("CardEntered", events)
+                    add_entities.assert_called_once()
+                    return 1
+
+                async def pull_and_stop(subscription_id, timeout):
+                    coordinator._log_listener_stopped = True
+                    return []
+
+                coordinator.api.async_subscribe_log = subscribe
+                coordinator.api.async_pull_log = pull_and_stop
+                coordinator.api.async_unsubscribe_log = AsyncMock()
+                coordinator.hass.async_create_task = asyncio.create_task
+                coordinator.async_request_refresh = AsyncMock()
+                await coordinator._async_log_listener_loop()
+                await coordinator._async_refresh_caps_from_event()
+                coordinator._publish_event_state()
+
+                add_entities.assert_called_once()
+                (entity,) = add_entities.call_args.args[0]
+                self.assertIsInstance(entity, self.module.TwoNIntercomAccessEvent)
+                self.assertEqual(len(entry.unload_callbacks), 1)
+                entry.unload_callbacks[0]()
+
+    async def test_all_access_events_in_one_pull_match_bus_and_exclude_private_fields(self) -> None:
+        coordinator = self._coordinator(ring_on_keypress=True)
+        coordinator._directory_names["example-id"] = "Example Person"
+        entity = self._entity(coordinator)
+        await entity.async_added_to_hass()
+        common = {"ap": 1, "session": 7, "uuid": "example-id", "direction": "OUT"}
+        samples = {
+            "CardEntered": {"valid": True, "uid": "example-card"},
+            "CodeEntered": {"valid": False, "code": "example-code", "reason": "invalidCode"},
+            "MobKeyEntered": {"valid": True, "authid": "example-key"},
+            "FingerEntered": {"valid": True},
+            "UserAuthenticated": {"name": "Example Person"},
+            "UserRejected": {"name": "Example Person", "reason": "invalidTime"},
+            "AccessTaken": {},
+            "AccessBlocked": {"state": "in"},
+            "AccessLimited": {"state": "out", "type": "card"},
+            "ApiAccessRequested": {"valid": True},
+        }
+
+        async def pull_and_stop(subscription_id, timeout):
+            coordinator._log_listener_stopped = True
+            return [
+                {"event": "CardEntered", "params": "malformed"},
+                {"event": "KeyPressed", "params": {"key": "%1"}},
+                *[
+                    {"event": name, "params": {**common, **params}, "utcTime": 1548078453}
+                    for name, params in samples.items()
+                ],
+            ]
+
+        coordinator.api.async_pull_log = pull_and_stop
+        await coordinator._async_run_log_subscription(1)
+        bus_types = self.coordinator_module.ACCESS_BUS_EVENT_TYPES
+        payloads = [payload for _, payload in coordinator.hass.bus.events]
+        self.assertEqual([payload["type"] for payload in payloads],
+                         ["ring", *(bus_types[name] for name in samples)])
+        attributes = {
+            "credential_type", "access_point", "direction", "granted", "reason", "state", "user_name",
+        }
+        self.assertEqual(entity._trigger_event.call_args_list, [
+            call(payload["type"], {key: payload[key] for key in attributes})
+            for payload in payloads[1:]
+        ])
+        self.assertEqual(entity.state_writes, len(samples))
+
+    async def test_identical_events_in_same_millisecond_each_write_state(self) -> None:
+        coordinator = self._coordinator()
+        entity = self._entity(coordinator)
+        await entity.async_added_to_hass()
+        event = {"event": "UserAuthenticated", "params": {"name": "Example Person"}}
+        with patch.object(self.coordinator_module.dt_util, "utcnow",
+                          return_value=datetime(2026, 1, 1, tzinfo=timezone.utc)):
+            coordinator._process_log_event(event)
+            coordinator._process_log_event(event)
+            coordinator._publish_event_state()
+
+        self.assertTrue(entity._attr_force_update)
+        self.assertEqual(entity._trigger_event.call_count, 2)
+        self.assertEqual(entity.state_writes, 2)
+        coordinator.last_update_success = False
+        coordinator._publish_event_state()
+        coordinator.last_update_success = True
+        coordinator._publish_event_state()
+        self.assertEqual(entity.state_writes, 4)
+        self.assertEqual(entity._trigger_event.call_count, 2)
+
+    async def test_restart_restores_without_replaying_and_remove_unsubscribes(self) -> None:
+        coordinator = self._coordinator()
+        original = self._entity(coordinator)
+        await original.async_added_to_hass()
+        event = {"event": "UserAuthenticated", "params": {"name": "Example Person"}}
+        coordinator._process_log_event(event)
+        stored = (original._last_event_triggered, original._last_event_type,
+                  original._last_event_extra_attributes)
+        self.assertEqual(stored[1], "user_authenticated")
+        original.remove_callbacks[0]()
+        await original.async_will_remove_from_hass()
+
+        restarted = self._coordinator()
+        restored = self._entity(restarted)
+        restored.async_get_last_state = AsyncMock(return_value=stored)
+        await restored.async_internal_added_to_hass()
+        await restored.async_added_to_hass()
+        restarted._publish_event_state()
+
+        self.assertEqual((restored._last_event_triggered, restored._last_event_type,
+                          restored._last_event_extra_attributes), stored)
+        restored._trigger_event.assert_not_called()
+        self.assertEqual(restored.state_writes, 0)
+        self.assertEqual(restarted.hass.bus.events, [])
+        coordinator._process_log_event(event)
+        original._trigger_event.assert_called_once()
+        restarted._process_log_event(event)
+        restored._trigger_event.assert_called_once()
 
 
 if __name__ == "__main__":

@@ -41,7 +41,7 @@ unchanged.
 | `/api/io/ctrl` | GET | `async_io_control` | `port`, `action=on\|off`; latching output control, requires I/O control privilege and bypasses logical-switch timing |
 | `/api/camera/caps` | GET | `async_get_camera_caps` | rozlišení JPEG, zdroje (internal/external); zároveň detekce kamery: chyba `code 1` nebo úspěch bez rozlišení a zdrojů = zařízení nemá kameru (žádná entita `camera`/`image`, žádné nastavení kamery ve flow). Timeout, HTTP chyba nebo jiný 2N kód = neznámo, nic se nemění |
 | `/api/camera/snapshot` | GET | `async_get_snapshot` / MJPEG | `source`, `width`, `height`, (`fps` for MJPEG); snapshot sizes map to supported JPEG resolutions from `camera/caps` |
-| `/api/log/caps` | GET | `async_get_log_caps` | `events` = supported events; filters every subscribed event when non-empty |
+| `/api/log/caps` | GET | `async_get_log_caps` | `events` = supported events; used for access entity discovery and to filter every subscribed event when non-empty |
 | `/api/log/subscribe` | GET | `async_subscribe_log` | `filter` = seznam událostí → vrací `id` |
 | `/api/log/pull` | GET | `async_pull_log` | `id`, `timeout` (long-poll, server blokuje) |
 | `/api/log/unsubscribe` | GET | `async_unsubscribe_log` | `id` |
@@ -93,9 +93,11 @@ ConfigurationChanged, CapabilitiesChanged, DeviceState
                      # jen ty, které zařízení uvádí v /api/log/caps
 ```
 
-`log/caps` se čte při každém (re)subscribe a po `ConfigurationChanged` /
-`CapabilitiesChanged`; když se seznam změní, listener se přihlásí znovu. Když
-`log/caps` selže, přístupové události se neodebírají (základní odběr jede dál).
+The coordinator reads `log/caps` at setup, before forwarding the platforms,
+and refreshes it on (re)subscribe and after `ConfigurationChanged` or
+`CapabilitiesChanged`. A capability change can trigger a new subscription.
+If a read fails, the last known caps are kept; when caps are still unknown,
+the legacy base/motion subscription continues without access events.
 
 The device rejects the whole filter with code 12 if any event is unsupported, so every event (including base and motion events) is checked against non-empty `/api/log/caps`; unknown or empty caps retain the legacy base/motion list.
 
@@ -135,6 +137,19 @@ logged. The device provides `name` on `UserAuthenticated` / `UserRejected`;
 other access events use the directory cache. Later name back-fill never fires
 again. Diagnostics `event_bus` exposes only the channel, subscribed types and
 counts. See the README event bus examples and recorder privacy note.
+
+`event.<intercom>_access` is created when caps advertise at least one access
+event, including after a successful retry without reloading the integration.
+It mirrors each accepted access event individually, using the same `type` and
+only `credential_type`, `access_point`, `direction`, `granted`, `reason`,
+`state` and `user_name` from the bus payload. `user_uuid`, `session` and raw
+credential identifiers are not entity attributes. The entity works
+independently of the doorbell option.
+
+`valid` on `CardEntered`, `CodeEntered` and `FingerEntered` reports whether
+the credential is known to the intercom, not whether access was allowed.
+The bus and entity keep the existing `granted` value for these events; use
+`user_authenticated` or `user_rejected` for the device's access decision.
 
 Jména uživatelů: z parametru `name` události, jinak z cache `dir/query` (klíč =
 uuid malými písmeny; dir/query vrací uuid velkými, log události malými). Neznámé

@@ -6,7 +6,7 @@ import json
 import re
 import unittest
 
-from _stubs import INTEGRATION_DIR
+from _stubs import INTEGRATION_DIR, load_module
 
 
 def _load(name: str) -> dict:
@@ -171,6 +171,22 @@ class TranslationConsistencyTests(unittest.TestCase):
             _load("icons.json")["entity"]["event"]["doorbell"]["default"], "mdi:doorbell"
         )
         self.assertNotIn("doorbell", _load("icons.json")["entity"]["binary_sensor"])
+
+    def test_access_event_translations_and_icons_match_supported_types(self) -> None:
+        const = load_module("custom_components.2n_intercom.const", INTEGRATION_DIR / "const.py")
+        expected = set(const.ACCESS_BUS_EVENT_TYPES.values())
+        for lang, data in {"strings": self.strings, **self.languages}.items():
+            with self.subTest(lang=lang):
+                access = data["entity"]["event"]["access"]
+                self.assertTrue(access["name"].strip())
+                labels = access["state_attributes"]["event_type"]["state"]
+                self.assertEqual(set(labels), expected)
+                self.assertTrue(all(label.strip() for label in labels.values()))
+        access_icons = _load("icons.json")["entity"]["event"]["access"]
+        self.assertTrue(access_icons["default"].startswith("mdi:"))
+        icons = access_icons["state_attributes"]["event_type"]["state"]
+        self.assertEqual(set(icons), expected)
+        self.assertTrue(all(icon.startswith("mdi:") for icon in icons.values()))
 
     def test_io_output_names_errors_and_icons(self) -> None:
         for lang, data in self.languages.items():

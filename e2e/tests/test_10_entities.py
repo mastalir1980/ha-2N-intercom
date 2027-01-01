@@ -124,6 +124,28 @@ def test_doorbell_event_is_available_and_shares_camera_device(ha, entry, registr
     )
 
 
+def test_access_event_entity_follows_log_caps(ha, entry, registry, twon):
+    """HA has an available access event entity iff 2N advertises access events."""
+    access_log_events = {
+        "CardEntered", "CodeEntered", "MobKeyEntered", "FingerEntered",
+        "UserAuthenticated", "UserRejected", "AccessTaken", "AccessBlocked",
+        "AccessLimited", "ApiAccessRequested",
+    }
+    supported = access_log_events.intersection(twon.log_caps())
+    access = find_by_suffix(registry, entry["entry_id"], "access_event")
+    assert (access is not None) == bool(supported), (
+        f"access entity present={access is not None}, 2N access events={sorted(supported)}"
+    )
+    if access is not None:
+        assert access["entity_id"].startswith("event.")
+        assert not access.get("disabled_by"), "access event entity is disabled"
+        devices = ha.devices(entry["entry_id"])
+        assert len(devices) == 1 and access.get("device_id") == devices[0]["id"], (
+            "access event entity is not on the intercom device"
+        )
+        assert ha.state(access["entity_id"])["state"] != "unavailable"
+
+
 def _relay_entities(registry, entry_id, platform="switch"):
     pat = re.compile(rf"^{re.escape(entry_id)}_{platform}_(\d+)$")
     out = {}

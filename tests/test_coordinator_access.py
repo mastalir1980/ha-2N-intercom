@@ -365,6 +365,68 @@ class LogCapsSubscriptionTests(_CoordinatorTestCase):
         self.assertTrue(event.granted)
         coordinator.async_update_listeners.assert_called()
 
+    async def test_callback_failure_never_logs_payload_or_interrupts_bus_and_pull(self) -> None:
+        coordinator, hass, api = self._make()
+        seen = []
+        pull_count = 0
+
+        def failing_listener(event_type, timestamp, data):
+            data["reason"] = "changed"
+            raise RuntimeError(data["user_name"])
+
+        def healthy_listener(event_type, timestamp, data):
+            seen.append((event_type, timestamp.isoformat(), data, len(hass.bus.events)))
+
+        remove = coordinator.async_add_bus_event_listener(failing_listener)
+        coordinator.async_add_bus_event_listener(healthy_listener)
+
+        async def pull(sub_id, timeout=1):
+            nonlocal pull_count
+            pull_count += 1
+            if pull_count == 2:
+                remove()
+                coordinator._log_listener_stopped = True
+            return [{
+                "event": "UserRejected",
+                "utcTime": 1548078453,
+                "params": {"name": "Example Person", "reason": "invalidTime",
+                           "uuid": "example-id", "session": pull_count},
+            }]
+
+        api.async_pull_log = pull
+        with self.assertLogs(self.module._LOGGER, level="WARNING") as logs:
+            await coordinator._async_run_log_subscription(1)
+
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("Event listener failed", logs.output[0])
+        self.assertNotIn("Example Person", logs.output[0])
+        self.assertEqual(pull_count, 2)
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(len(hass.bus.events), 2)
+        for index, (channel, payload) in enumerate(hass.bus.events, start=1):
+            data = {
+                "credential_type": None,
+                "access_point": None,
+                "direction": None,
+                "granted": False,
+                "reason": "invalidTime",
+                "state": None,
+                "user_uuid": "example-id",
+                "user_name": "Example Person",
+                "session": str(index),
+            }
+            self.assertEqual(channel, "2n_intercom_event")
+            self.assertEqual(payload, {
+                "device_id": None,
+                "config_entry_id": None,
+                "type": "user_rejected",
+                "timestamp": "2019-01-21T13:47:33+00:00",
+                **data,
+            })
+            self.assertEqual(seen[index - 1], (
+                "user_rejected", "2019-01-21T13:47:33+00:00", data, index,
+            ))
+
 
 class AccessEventParsingTests(_CoordinatorTestCase):
     def _process(self, coordinator, name, params, **extra):

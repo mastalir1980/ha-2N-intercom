@@ -52,6 +52,25 @@
       }
     },
     "event": {
+      "access": {
+        "default": "mdi:door",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "card_entered": "mdi:card-account-details-outline",
+              "code_entered": "mdi:dialpad",
+              "mobile_key_entered": "mdi:cellphone-key",
+              "fingerprint_entered": "mdi:fingerprint",
+              "user_authenticated": "mdi:account-check-outline",
+              "user_rejected": "mdi:account-cancel-outline",
+              "access_taken": "mdi:door-open",
+              "access_blocked": "mdi:door-closed-lock",
+              "access_limited": "mdi:timer-lock-outline",
+              "api_access_requested": "mdi:api"
+            }
+          }
+        }
+      },
       "doorbell": {
         "default": "mdi:doorbell"
       }
