@@ -125,6 +125,7 @@ def _get_platforms(
 
     platforms.append("sensor")
     platforms.append("update")
+    platforms.append("button")
 
     return platforms
 

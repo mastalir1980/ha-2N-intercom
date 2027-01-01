@@ -1,5 +1,10 @@
 {
   "entity": {
+    "button": {
+      "restart": {
+        "default": "mdi:restart"
+      }
+    },
     "update": {
       "firmware": {
         "default": "mdi:chip"

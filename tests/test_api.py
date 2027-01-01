@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 import hashlib
 from itertools import product
@@ -3396,6 +3397,167 @@ class AccessControlApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(coerce("maybe"))
         self.assertIsNone(coerce(None))
         self.assertIsNone(coerce(5))
+
+
+class RestartApiTests(unittest.IsolatedAsyncioTestCase):
+    """Exercise restart through the request path, including connection replay."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.api_module = load_api_module()
+
+    def setUp(self) -> None:
+        self.aiohttp = self.api_module.aiohttp
+        self.wire_requests = []
+
+        async def digest(request, handler):
+            response = await handler(request)
+            if response.status == 401 and response.headers.get(
+                "WWW-Authenticate", ""
+            ).startswith("Digest"):
+                request.auth = "Digest"
+                return await handler(request)
+            return response
+
+        digest_factory = patch.object(
+            self.aiohttp, "DigestAuthMiddleware", return_value=digest
+        )
+        self.digest_factory = digest_factory.start()
+        self.addCleanup(digest_factory.stop)
+
+    @staticmethod
+    def _response(status=200, payload=None, challenge=""):
+        return SimpleNamespace(
+            status=status,
+            headers={"WWW-Authenticate": challenge} if challenge else {},
+            json=AsyncMock(return_value=payload),
+        )
+
+    def _api(self, *outcomes, allow_insecure=False):
+        outcomes = iter(outcomes)
+
+        @asynccontextmanager
+        async def request(method, url, *, allow_redirects, middlewares, auth=None):
+            self.assertFalse(allow_redirects)
+            req = SimpleNamespace(auth=auth)
+
+            async def send(req):
+                self.wire_requests.append((method, url, req.auth))
+                outcome = next(outcomes)
+                if isinstance(outcome, Exception):
+                    raise outcome
+                return outcome
+
+            def wrap(middleware, handler):
+                async def call(req):
+                    return await middleware(req, handler)
+
+                return call
+
+            handler = send
+            for middleware in reversed(middlewares):
+                handler = wrap(middleware, handler)
+            try:
+                response = await handler(req)
+            except (self.aiohttp.ClientOSError, self.aiohttp.ServerDisconnectedError):
+                # aiohttp retries one failed GET unless middleware intercepts it.
+                response = await handler(req)
+            yield response
+
+        return self.api_module.TwoNIntercomAPI(
+            "intercom.example", "user", "test-secret", port=80, protocol="http",
+            allow_insecure=allow_insecure,
+            session=SimpleNamespace(closed=False, request=request),
+        )
+
+    async def test_get_restart_once_with_no_parameters(self) -> None:
+        await self._api(self._response(payload={"success": True})).async_restart()
+        self.assertEqual(self.wire_requests, [
+            ("GET", "http://intercom.example:80/api/system/restart", None)
+        ])
+
+    async def test_device_disconnect_counts_as_success_without_replay(self) -> None:
+        await self._api(self.aiohttp.ServerDisconnectedError()).async_restart()
+        self.assertEqual(len(self.wire_requests), 1)
+
+    async def test_connection_failure_and_timeout_never_replay(self) -> None:
+        for err in (self.aiohttp.ClientOSError("unreachable"), asyncio.TimeoutError()):
+            with self.subTest(error=type(err).__name__):
+                self.wire_requests.clear()
+                with self.assertRaises(self.api_module.TwoNConnectionError):
+                    await self._api(err).async_restart()
+                self.assertEqual(len(self.wire_requests), 1)
+
+    async def test_timeout_reading_response_never_replays(self) -> None:
+        response = self._response()
+        response.json.side_effect = asyncio.TimeoutError()
+        with self.assertRaises(self.api_module.TwoNConnectionError):
+            await self._api(response).async_restart()
+        self.assertEqual(len(self.wire_requests), 1)
+
+    async def test_digest_challenge_then_disconnect_is_not_replayed(self) -> None:
+        api = self._api(
+            self._response(401, challenge='Digest realm="device"'),
+            self.aiohttp.ServerDisconnectedError(),
+        )
+        await api.async_restart()
+        self.digest_factory.assert_called_once_with("user", "test-secret", preemptive=False)
+        self.assertEqual([req[2] for req in self.wire_requests], [None, "Digest"])
+
+    async def test_basic_challenge_then_disconnect_is_not_replayed(self) -> None:
+        api = self._api(
+            self._response(401, challenge='Basic realm="device"'),
+            self.aiohttp.ServerDisconnectedError(),
+            allow_insecure=True,
+        )
+        await api.async_restart()
+        self.assertEqual(len(self.wire_requests), 2)
+        self.assertIsNone(self.wire_requests[0][2])
+        self.assertIsInstance(self.wire_requests[1][2], self.aiohttp.BasicAuth)
+
+    async def test_basic_challenge_does_not_send_credentials_without_opt_in(self) -> None:
+        api = self._api(self._response(401, challenge='Basic realm="device"'))
+        with self.assertLogs(self.api_module._LOGGER, level="WARNING"):
+            with self.assertRaises(self.api_module.TwoNInsecureAuthRefusedError):
+                await api.async_restart()
+        self.assertEqual([req[2] for req in self.wire_requests], [None])
+
+    async def test_final_unauthorized_is_not_rechallenged(self) -> None:
+        rejected = self._response(401, challenge='Digest realm="device"')
+        with self.assertRaises(self.api_module.TwoNAuthenticationError):
+            await self._api(rejected, rejected).async_restart()
+        self.assertEqual([req[2] for req in self.wire_requests], [None, "Digest"])
+        rejected.json.assert_not_called()
+
+    async def test_preserves_device_descriptions_even_on_http_errors(self) -> None:
+        for status, code, desc in (
+            (200, 10, "insufficient privileges"),
+            (200, 14, "restart rejected"),
+            (404, 2, "invalid path"),
+            (400, 7, "invalid connection type"),
+        ):
+            with self.subTest(status=status, code=code):
+                response = self._response(
+                    status, {"success": False, "error": {"code": code, "description": desc}},
+                )
+                with self.assertLogs(self.api_module._LOGGER, level="WARNING"):
+                    with self.assertRaises(self.api_module.TwoNDeviceRejectedError) as ctx:
+                        await self._api(response).async_restart()
+                self.assertEqual(ctx.exception.error.description, desc)
+                self.assertEqual(ctx.exception.error.code, code)
+
+    async def test_http_404_without_device_body(self) -> None:
+        response = self._response(404)
+        response.json.side_effect = self.aiohttp.ContentTypeError()
+        with self.assertRaisesRegex(self.api_module.TwoNDeviceRejectedError, "HTTP 404"):
+            await self._api(response).async_restart()
+
+    async def test_invalid_success_response_is_not_accepted(self) -> None:
+        for payload in (None, [], {"success": "true"}):
+            with self.subTest(payload=payload):
+                with self.assertRaises(self.api_module.TwoNAPIError):
+                    await self._api(self._response(payload=payload)).async_restart()
+
 
 if __name__ == "__main__":
     unittest.main()

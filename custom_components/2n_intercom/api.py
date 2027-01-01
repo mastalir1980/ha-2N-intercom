@@ -9,7 +9,7 @@ from datetime import datetime
 import logging
 import re
 import secrets
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 from urllib.parse import quote, urlencode
 
@@ -45,6 +45,7 @@ IO_CTRL_PATH = "/api/io/ctrl"
 LOG_CAPS_PATH = "/api/log/caps"
 LOG_PULL_PATH = "/api/log/pull"
 GRANT_ACCESS_PATH = "/api/accesspoint/grantaccess"
+RESTART_PATH = "/api/system/restart"
 RTSP_PROBE_TIMEOUT = 3
 
 _RESOLUTION_RE = re.compile(r"^\s*(\d+)\s*x\s*(\d+)\s*$")
@@ -481,6 +482,23 @@ def select_live_view_mode(
     return LIVE_VIEW_MODE_JPEG_ONLY
 
 
+class _RestartDisconnected(Exception):
+    """The device closed the connection before answering the restart request."""
+
+
+async def _async_no_restart_retry(
+    request: aiohttp.ClientRequest,
+    handler: Callable[[aiohttp.ClientRequest], Awaitable[aiohttp.ClientResponse]],
+) -> aiohttp.ClientResponse:
+    """Keep aiohttp from automatically replaying this non-idempotent GET."""
+    try:
+        return await handler(request)
+    except aiohttp.ServerDisconnectedError as err:
+        raise _RestartDisconnected from err
+    except aiohttp.ClientOSError as err:
+        raise TwoNConnectionError(f"Connection error: {err}") from err
+
+
 class TwoNIntercomAPI:
     """API client for 2N Intercom."""
 
@@ -798,10 +816,23 @@ class TwoNIntercomAPI:
         if headers is not None:
             request_kwargs["headers"] = headers
 
+        is_restart = path == RESTART_PATH
+        if is_restart:
+            # Use fresh Digest state for this press and intercept disconnects
+            # before aiohttp's persistent-connection retry can replay the GET.
+            request_kwargs["middlewares"] = (
+                aiohttp.DigestAuthMiddleware(
+                    self.username, self.password, preemptive=False
+                ),
+                _async_no_restart_retry,
+            )
+            request_kwargs["allow_redirects"] = False
+
         async with session.request(method, url, **request_kwargs) as response:
             challenge = response.headers.get("WWW-Authenticate", "")
             if (
-                response.status == 401
+                not is_restart
+                and response.status == 401
                 and challenge.lower().split(maxsplit=1)[:1] == ["digest"]
             ):
                 # Exiting this context releases the 401. With preemptive=False,
@@ -1221,6 +1252,51 @@ class TwoNIntercomAPI:
                 reason,
             )
         return GrantAccessResult(granted=granted, reason=reason)
+
+    async def async_restart(self) -> None:
+        """Request a device restart without replaying an accepted request."""
+        try:
+            async with async_timeout.timeout(API_TIMEOUT):
+                async with self._async_request("GET", RESTART_PATH) as response:
+                    if response.status == 401:
+                        raise TwoNAuthenticationError(
+                            "Authentication failed for system restart"
+                        )
+                    try:
+                        data = await response.json()
+                    except (aiohttp.ContentTypeError, ValueError) as err:
+                        if response.status == 200:
+                            raise TwoNAPIError("Invalid restart response") from err
+                        data = None
+
+                    error = parse_device_error(data)
+                    if error is not None and (
+                        error.code is not None or error.description or response.status == 200
+                    ):
+                        log_device_error(
+                            logging.WARNING, "restart", RESTART_PATH, None, error
+                        )
+                        raise TwoNDeviceRejectedError(error)
+                    if response.status == 404:
+                        raise TwoNDeviceRejectedError(
+                            TwoNDeviceError(
+                                code=None,
+                                description="HTTP 404 (endpoint not available)",
+                                param=None,
+                            ),
+                            unsupported=True,
+                        )
+                    if response.status != 200:
+                        raise TwoNAPIError(f"Unexpected HTTP {response.status}")
+                    if not isinstance(data, dict) or data.get("success") is not True:
+                        raise TwoNAPIError("Invalid restart response")
+        except (_RestartDisconnected, aiohttp.ServerDisconnectedError):
+            # A reboot can close the connection before the response arrives.
+            return
+        except asyncio.TimeoutError as err:
+            raise TwoNConnectionError("Restart request timed out") from err
+        except aiohttp.ClientError as err:
+            raise TwoNConnectionError(f"Connection error: {err}") from err
 
     async def _async_call_action(
         self,
