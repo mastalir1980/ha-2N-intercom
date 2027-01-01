@@ -14,6 +14,10 @@ import urllib3
 from requests.auth import HTTPBasicAuth, HTTPDigestAuth
 
 
+class SsdpDescriptionNotFound(Exception):
+    """The device returned HTTP 404 for the UPnP description."""
+
+
 class TwoN:
     def __init__(self, host: str, user: str, password: str, protocol: str = "https", verify: bool = False) -> None:
         self.base = f"{protocol}://{host}"
@@ -57,6 +61,8 @@ class TwoN:
             verify=self.verify,
             timeout=10,
         )
+        if response.status_code == 404:
+            raise SsdpDescriptionNotFound("SSDP description endpoint returned HTTP 404")
         response.raise_for_status()
         root = ElementTree.fromstring(response.content)
         namespaces = {"upnp": "urn:schemas-upnp-org:device-1-0"}

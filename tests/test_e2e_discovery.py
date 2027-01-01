@@ -8,33 +8,47 @@ import unittest
 from unittest.mock import Mock, patch
 from xml.etree import ElementTree
 
-from _stubs import REPO_ROOT, load_module
+from _stubs import REPO_ROOT, ensure_package, load_module
+
+
+def _load_discovery_modules():
+    requests = types.ModuleType("requests")
+    requests.get = Mock()
+    auth = types.ModuleType("requests.auth")
+    auth.HTTPBasicAuth = Mock()
+    auth.HTTPDigestAuth = Mock()
+    urllib3 = types.ModuleType("urllib3")
+    urllib3.disable_warnings = Mock()
+    urllib3.exceptions = types.SimpleNamespace(InsecureRequestWarning=Warning)
+    pytest = types.ModuleType("pytest")
+
+    def skip(reason):
+        raise unittest.SkipTest(reason)
+
+    pytest.skip = Mock(side_effect=skip)
+    with patch.dict(sys.modules, {
+        "requests": requests,
+        "requests.auth": auth,
+        "urllib3": urllib3,
+        "pytest": pytest,
+    }):
+        ensure_package("e2elib")
+        client_module = load_module("e2elib.twon", REPO_ROOT / "e2e" / "e2elib" / "twon.py")
+        checks = load_module(
+            "e2e_discovery_checks", REPO_ROOT / "e2e" / "tests" / "test_60_discovery.py",
+        )
+    return client_module, checks
 
 
 class SsdpDescriptionClientTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.requests = types.ModuleType("requests")
-        self.requests.get = Mock()
-        auth = types.ModuleType("requests.auth")
-        auth.HTTPBasicAuth = Mock()
-        auth.HTTPDigestAuth = Mock()
-        urllib3 = types.ModuleType("urllib3")
-        urllib3.disable_warnings = Mock()
-        urllib3.exceptions = types.SimpleNamespace(InsecureRequestWarning=Warning)
-        with patch.dict(sys.modules, {
-            "requests": self.requests,
-            "requests.auth": auth,
-            "urllib3": urllib3,
-        }):
-            module = load_module(
-                "e2e_discovery_client_test",
-                REPO_ROOT / "e2e" / "e2elib" / "twon.py",
-            )
+        module, self.checks = _load_discovery_modules()
+        self.requests = module.requests
         self.client_type = module.TwoN
         self.client = self.client_type(
             "example.invalid", "test-user", "test-password", verify=True,
         )
-        self.response = Mock(content=b"""\
+        self.response = Mock(status_code=200, content=b"""\
 <root xmlns="urn:schemas-upnp-org:device-1-0">
   <device>
     <manufacturer>2N, part of Axis group</manufacturer>
@@ -69,10 +83,24 @@ class SsdpDescriptionClientTests(unittest.TestCase):
             timeout=10,
         )
 
-    def test_http_failure_is_propagated_before_parsing(self) -> None:
-        self.response.raise_for_status.side_effect = RuntimeError("HTTP 404")
-        with self.assertRaisesRegex(RuntimeError, "HTTP 404"):
-            self.client.ssdp_description()
+    def test_e2e_check_skips_if_device_has_no_ssdp_description(self) -> None:
+        self.response.status_code = 404
+        self.response.content = b"<not-xml"
+        with patch.object(self.client, "system_info") as system_info:
+            with self.assertRaisesRegex(unittest.SkipTest, r"HTTP 404.*2N OS 4\.0"):
+                self.checks.test_ssdp_identity_matches_manifest_and_device(self.client)
+            system_info.assert_not_called()
+        self.checks.pytest.skip.assert_called_once()
+
+    def test_e2e_check_propagates_other_http_failure_before_parsing(self) -> None:
+        self.response.status_code = 503
+        error = RuntimeError("HTTP 503")
+        self.response.raise_for_status.side_effect = error
+        self.response.content = b"<not-xml"
+        with self.assertRaises(RuntimeError) as caught:
+            self.checks.test_ssdp_identity_matches_manifest_and_device(self.client)
+        self.assertIs(caught.exception, error)
+        self.checks.pytest.skip.assert_not_called()
 
     def test_invalid_xml_is_not_treated_as_empty_description(self) -> None:
         self.response.content = b"<root"
@@ -90,10 +118,7 @@ class SsdpDescriptionClientTests(unittest.TestCase):
 
 class DiagnosticsPrivacyCheckTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.module = load_module(
-            "e2e_discovery_diagnostics_test",
-            REPO_ROOT / "e2e" / "tests" / "test_60_discovery.py",
-        )
+        _, self.module = _load_discovery_modules()
         self.diagnostics = {
             "data": {
                 "entry": {

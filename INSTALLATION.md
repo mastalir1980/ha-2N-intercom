@@ -26,13 +26,18 @@ Restart HA to pick up the new integration.
 2. Search for **2N Intercom**
 3. Run the multi-step wizard
 
-Devices advertising **SSDP**, including Control4 DS2 / DS2 Mini, also appear in
-**Settings > Devices & services > Discovered**. Start setup there to prefill the
-host and device name; HTTP API credentials are still required. Existing entries
-follow IP-address changes only after the integration verifies the device identity
-at the new address. Discovery verification never sends Basic credentials over
-HTTP or unverified HTTPS, even with the insecure opt-in; use Digest for automatic
-address updates on those connections, or change the address in **Reconfigure**.
+Devices can also appear in **Settings > Devices & services > Discovered** via
+**SSDP** on older firmware (including Control4 DS2 / DS2 Mini) or **mDNS
+(Zeroconf)** on 2N OS 4.0, which no longer offers SSDP. Home Assistant must
+receive multicast from the device's network. mDNS discovery requires the MAC
+prefix `7C:1E:B3`; use manual setup if your device has a different prefix.
+
+Start setup from **Discovered** to prefill the host and device name; HTTP API
+credentials are still required. Existing entries follow IP-address changes only
+after the integration verifies the device identity at the new address.
+Discovery verification never sends Basic credentials over HTTP or unverified
+HTTPS, even with the insecure opt-in; use Digest for automatic address updates
+on those connections, or change the address in **Reconfigure**.
 
 ### 4. Configure
 
@@ -321,7 +326,7 @@ Implemented:
 - Auto-discovered switch / cover entities for relays
 - HomeKit bridge mapping
 - Full HA 2026.4+ compliance
-- SSDP discovery with verified address updates
+- SSDP / mDNS discovery with verified address updates
 - Doorbell event entity with HomeKit camera auto-linking and last-ring image
 - Extension-module input/tamper sensors and disabled-by-default direct output switches
 - `grant_access` service, directory-user option and supported access-control events

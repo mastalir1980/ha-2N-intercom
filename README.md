@@ -230,10 +230,13 @@ below). Ring detection, Called ID filtering and the last-ring image are unchange
 
 ### Automatic discovery
 
-2N intercoms and Control4 DS2 / DS2 Mini units announcing themselves over SSDP
-appear under **Settings > Devices & services > Discovered**. Start setup there:
-the host is prefilled and the announced friendly name is the default display name.
-You still need to enter the intercom's HTTP API credentials.
+Devices appear under **Settings > Devices & services > Discovered** using SSDP
+on older firmware (including Control4 DS2 / DS2 Mini units) and mDNS (Zeroconf)
+on 2N OS 4.0, which no longer offers SSDP. Home Assistant must receive multicast
+from the device's network. mDNS discovery matches only devices with the MAC
+prefix `7C:1E:B3`; use manual setup if your device has a different prefix.
+Start setup from **Discovered** to prefill the host and use the announced name
+as the default display name. You still need the intercom's HTTP API credentials.
 
 Once configured, the entry follows the device when its IP address changes.
 The integration matches the announcement against a separately stored MAC address,

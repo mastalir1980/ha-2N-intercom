@@ -18,5 +18,15 @@
       "manufacturer": "2N, part of Axis group"
     }
   ],
-  "version": "1.6.1"
+  "version": "1.6.1",
+  "zeroconf": [
+    {
+      "type": "_vapix-http._tcp.local.",
+      "properties": {"sn": "7c1eb3*"}
+    },
+    {
+      "type": "_vapix-https._tcp.local.",
+      "properties": {"sn": "7c1eb3*"}
+    }
+  ]
 }

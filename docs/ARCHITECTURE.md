@@ -99,7 +99,7 @@ cleanup immediately and every 24 hours with entry-owned unload cancellation.
 
 - **`entry.data`** = connection identity (host, port, protocol, username,
   password, verify_ssl, serial_number, mac_address). Reauth and reconfigure
-  preserve the stored MAC. SSDP discovery can also update the host.
+  preserve the stored MAC. SSDP and mDNS discovery can also update the host.
 - **`entry.options`** = chování (scan_interval, kamera transport, RTSP creds,
   relé overrides, called_id, firmware_channel). Mění se přes **options flow**.
 
@@ -111,15 +111,24 @@ with the integration's success reasons. Each action requests one reload, includi
 reauth after an authentication-related setup failure. The setup-time MAC backfill
 only updates entry data and does not request a reload.
 
-### SSDP discovery and address updates
+### SSDP and mDNS discovery and address updates
 
-The manifest matches SSDP manufacturer `2N, part of Axis group`, including
-Control4 DS2 units. Discovery pre-fills the host and friendly name but still
-requires API credentials. The SSDP `serialNumber` is a MAC address, not the
-2N serial returned by `/api/system/info`: normalized `mac_address` in entry
-data is the discovery cross-reference, while the config entry's serial-based
-unique ID remains unchanged. Older entries backfill `mac_address` from the
-coordinator's cached `macAddr` during setup, without an extra API request.
+On older firmware the manifest matches SSDP manufacturer `2N, part of Axis
+group`, including Control4 DS2 units. 2N OS 4.0 drops SSDP and advertises the
+mDNS services `_vapix-http._tcp.local.` and `_vapix-https._tcp.local.` instead.
+Both mDNS matchers require the TXT `sn` value to start with `7c1eb3` to exclude
+other vendors using the same service types. Home Assistant must receive
+multicast from the device's network; devices with another MAC prefix need
+manual setup if they do not offer SSDP.
+
+Discovery pre-fills the host and the SSDP friendly name or mDNS instance name
+but still requires API credentials. The mDNS announcement's service port and
+protocol are not used; the user flow still auto-detects them. Both SSDP
+`serialNumber` and mDNS `sn` are MAC addresses, not the API serial. Discovery
+uses the normalized MAC to deduplicate in-progress flows and to match the
+stored `mac_address`; the config entry's serial-based unique ID is unchanged.
+Older entries backfill `mac_address` from the coordinator's cached `macAddr`
+during setup, without an extra API request.
 
 A matching announcement on a new host first queries `/api/system/info` using
 the saved credentials, protocol, port and TLS verification setting. The normalized
