@@ -168,6 +168,29 @@ otevře PR s výslovně zadaným názvem a tělem, sloučí ho pomocí `--merge 
 na aktuální `main`. Jde o lokální pomocnou funkci, ne o workflow s právem zápisu pro automatické
 slučování. Před živým ověřením filtru je nutné změnu workflow zkontrolovat a sloučit do `main`.
 
+## Úklid entit přidaných PR během (HA2N-44)
+
+Staging sdílejí všechny větve. Aby entita z jednoho PR neshodila E2E dalšímu, `pr-e2e.sh`:
+
+1. po získání zámku a před deployem uloží seznam entit e2e entry (`entities_before.json`),
+2. po testech, i neúspěšných, a před uvolněním zámku smaže entity, které v seznamu nejsou.
+
+Smazané entity jsou v reportu na Pi v `removed_entities.json` a `cleanup.log`, problém se snapshotem
+v `snapshot.log`. Chyba ani jednoho kroku nemění výsledek checku. Oba kroky volají
+`e2e/scripts/prune_orphans.py` z testované větve v `sandbox`; větev, která nové volby ještě nemá,
+se otestuje jako dřív, jen po sobě neuklidí.
+
+Úklid nepokryje:
+- **zrušený běh** a běh, kterému selhal deploy: runner má po zrušení jen pár sekund a přednost má
+  uvolnění zámku,
+- **staging, který před během neběžel**: snapshot se přeskočí s varováním,
+- **větev starší než entita sloučená do `main`**: entita zůstává jako základ; slouč do větve `main`.
+
+Jednu zbylou entitu odebereš ručně podle [`../README.md`](../README.md), část
+*Ruční odebrání jedné entity*, a check pak spustíš znovu.
+
+`pr-e2e.sh` se při každém běhu bere z `main`, takže po jeho změně není na Pi potřeba nic instalovat.
+
 ## Provoz
 - reporty: `/var/lib/ha2n-ci/reports/` (posledních 50), `latest` je symlink na poslední,
 - kdo drží staging: `sudo -u ha2n-ci sudo -n -u <staging-user> /usr/local/sbin/ha2n-staging status`,

@@ -10,6 +10,7 @@ Mac (e2e/e2e.sh run / launchd 03:30)
  │                                   └─ 2N integrace ──HTTPS─▶ 2N interkom (fw 3.x)
  │     + úklid osiřelých entit z deploye jiné větve (scripts/prune_orphans.py)
  ├─ 3. pytest e2e/tests: stav v HA  ⇄  přímé dotazy na 2N API (ground truth)
+ │     + odebrání entit, které běh přidal (kromě origin/main)
  └─ 4. při chybě: claude -p (agent/triage.md) ─▶ backlog task create/edit  (type bug, label e2e)
 ```
 
@@ -101,7 +102,54 @@ regrese (integrace přestala entitu vytvářet) musí dál shodit test.
 
 Smazané `entity_id` jsou v `prune.log`, `pruned_entities.json` a v `context.json` pod
 `pruned_entities`. Chyba úklidu běh nezastaví (zapíše se jako `pruned_entities_error`).
-Offline testy logiky: `python3 -m unittest discover -s e2e/unit -t e2e`.
+Offline testy logiky i pořadí kroků: `python3 -m unittest discover -s e2e/unit -t e2e`.
+
+### Entity, které běh sám přidal
+
+Pravidlo výše nepomůže, když větev přidá entitu do platformy, kterou mají i ostatní větve
+(např. další `image`). Zpětně ji nejde odlišit od regrese, proto po sobě běh uklízí sám:
+
+1. Po získání zámku a před deployem uloží `prune_orphans.py --snapshot` entity e2e entry
+   (doména + unique ID) do `entities_before.json`.
+2. Po testech, i neúspěšných, a před uvolněním zámku smaže `prune_orphans.py --remove-added`
+   entity, které ve snapshotu nejsou.
+
+Co na stagingu bylo už před během, se nikdy nemaže, takže větev, která přestane vytvářet existující
+entitu, dál padá. `run.sh` takhle uklízí po každém refu kromě `origin/main` (přesně tento zápis,
+používá ho noční běh): jeho entity zůstávají jako základ. PR běhy na Pi uklízejí vždy.
+
+Smazané `entity_id` jsou v reportu v `removed_entities.json` a `cleanup.log`, snapshot má
+`snapshot.log`. Když snapshot chybí, nejde přečíst nebo patří jiné config entry, nic se nesmaže
+a důvod je v logu. Chyba snapshotu ani úklidu nemění výsledek testů.
+
+Kdy entita na stagingu přesto zůstane nebo test spadne neprávem:
+
+- **Zrušený nebo přerušený běh** a běh, kterému selhal deploy: úklid se nespustí. Další běh už
+  takovou entitu vidí ve svém snapshotu, takže ji nesmaže.
+- **Staging před během neběžel** (např. `E2E_STOP_STAGING=1`): snapshot není z čeho udělat, běh
+  pokračuje s varováním a přidané entity zůstanou.
+- **Větev starší než entita sloučená do `main`**: entita patří do základu a na staré větvi je
+  `unavailable`. Nemaž ji, slouč do větve aktuální `main`.
+
+### Ruční odebrání jedné entity
+
+Když na stagingu zbyla entita jiné větve a žádný běh zrovna neprobíhá: ve **staging** HA
+(port **8124**, ne produkce na 8123) otevři *Settings → Devices & services → Entities*, najdi entitu,
+otevři její nastavení a dej *Delete*. Nebo z Macu (adresu a token bere z `e2e/.env`):
+
+```bash
+cd e2e && .venv/bin/python - image.2n_e2e_example <<'PY'
+import sys
+from e2elib import env
+from e2elib.ha import HA
+cfg = env.load()
+env.assert_staging_url(cfg["HA_URL"])
+HA(cfg["HA_URL"], cfg["HA_TOKEN"]).ws({"type": "config/entity_registry/remove", "entity_id": sys.argv[1]})
+PY
+```
+
+Pak spusť spadlý běh znovu. Nejdřív ověř, že entitu opravdu vytvořila jiná větev: když ji vytváří
+`main` a testovaná větev ne, je to regrese.
 
 ## Přidání testu k nové funkci
 

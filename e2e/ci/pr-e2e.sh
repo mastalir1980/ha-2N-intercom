@@ -70,6 +70,11 @@ echo "==> [2/4] staging lock + deploy"
 STAGE="deploy"
 "${HELPER[@]}" lock "$OWNER" > "$REPORT/lock.log" 2>&1 || exit
 DEPLOYED=1
+# What is on staging before this commit, so that only the entities it adds are removed below.
+# The script comes from the branch: an older one does not know the option and exits non-zero.
+SNAPSHOT="$REPORT/entities_before.json"
+(cd "$WORK/src" && sandbox timeout 60 "$VENV/bin/python" e2e/scripts/prune_orphans.py \
+   --snapshot "$SNAPSHOT") > "$REPORT/snapshot.log" 2>&1 || echo "    entity snapshot failed (continuing)"
 "${HELPER[@]}" deploy "$OWNER" "$SHA" > "$REPORT/deploy.log" 2>&1 || exit
 sleep "${E2E_SETTLE_SECONDS:-20}"
 (cd "$WORK/src" && sandbox "$VENV/bin/python" e2e/scripts/prune_orphans.py --ref HEAD \
@@ -82,4 +87,9 @@ STAGE="e2e"
    --junitxml="$REPORT/junit.xml") > "$REPORT/pytest.log" 2>&1
 rc=$?
 if [ "$rc" -eq 0 ]; then STATUS="passed"; elif [ "$rc" -eq 1 ]; then STATUS="failed"; else STATUS="error"; fi
+# Staging is shared: remove the entities this commit added, or they fail the next branch. Here and
+# not in finish(), where the unlock must come first. STATUS is already set and does not change.
+(cd "$WORK/src" && sandbox timeout 120 "$VENV/bin/python" e2e/scripts/prune_orphans.py \
+   --remove-added "$SNAPSHOT" --wait 30 --out "$REPORT/removed_entities.json") \
+   > "$REPORT/cleanup.log" 2>&1 || echo "    entity cleanup failed (continuing)"
 echo "==> [4/4] result: $STATUS"
