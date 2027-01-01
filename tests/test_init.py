@@ -818,7 +818,32 @@ class IntegrationSetupTests(unittest.IsolatedAsyncioTestCase):
                 del original[("binary_sensor", "2n_intercom", "entry-1_doorbell")]
                 self.assertEqual(entries, original)
                 platforms = hass.config_entries.forwarded[0][1]
-                self.assertEqual("event" in platforms, enabled)
+                self.assertIn("event", platforms)
+
+    async def test_setup_reads_log_caps_before_forwarding_event_platform(self) -> None:
+        entry = FakeConfigEntry(
+            "entry-1",
+            {"host": "example.invalid", "port": 443,
+             "username": "test-user", "password": "test-password"},
+            options={"enable_doorbell": False},
+        )
+        hass = FakeHass([entry])
+        api = FakeAPI()
+        api.async_get_log_caps = AsyncMock(return_value=["CardEntered"])
+        forwarded = hass.config_entries.async_forward_entry_setups
+
+        async def forward(entry, platforms):
+            api.async_get_log_caps.assert_awaited_once()
+            self.assertEqual(entry.runtime_data.coordinator.log_caps, frozenset({"CardEntered"}))
+            self.assertIn("event", platforms)
+            await forwarded(entry, platforms)
+
+        with (
+            patch.object(self.init_module, "TwoNIntercomAPI", return_value=api),
+            patch.object(hass.config_entries, "async_forward_entry_setups", forward),
+        ):
+            self.assertTrue(await self.init_module.async_setup_entry(hass, entry))
+            await self.init_module.async_unload_entry(hass, entry)
 
     async def test_setup_without_legacy_doorbell_does_not_remove_entities(self) -> None:
         entry = FakeConfigEntry(
@@ -1476,10 +1501,11 @@ class IntegrationSetupTests(unittest.IsolatedAsyncioTestCase):
             options={"enable_camera": False, "enable_doorbell": False},
         )
         platforms = init_module._get_platforms(entry)
-        # camera disabled, doorbell disabled → switch + sensor
+        # The event platform still loads for access events.
         self.assertNotIn("camera", platforms)
         self.assertNotIn("image", platforms)
         self.assertNotIn("binary_sensor", platforms)
+        self.assertIn("event", platforms)
         self.assertIn("switch", platforms)
         self.assertIn("sensor", platforms)
         self.assertEqual(platforms.count("update"), 1)
@@ -2089,7 +2115,7 @@ class PlatformSelectionTests(unittest.TestCase):
         entry = FakeConfigEntry("entry-1", {"enable_camera": False})
         self.assertNotIn("image", self.init_module._get_platforms(entry))
 
-    def test_event_platform_follows_doorbell_option(self) -> None:
+    def test_event_platform_is_forwarded_regardless_of_doorbell_option(self) -> None:
         for data, options, enabled in (
             ({}, {}, True),
             ({"enable_doorbell": False}, {}, False),
@@ -2099,7 +2125,7 @@ class PlatformSelectionTests(unittest.TestCase):
             with self.subTest(data=data, options=options):
                 entry = FakeConfigEntry("entry-1", data, options=options)
                 platforms = self.init_module._get_platforms(entry)
-                self.assertEqual(platforms.count("event"), int(enabled))
+                self.assertEqual(platforms.count("event"), 1)
                 self.assertEqual(platforms.count("binary_sensor"), int(enabled))
 
     def test_doorbell_event_platform_does_not_require_camera(self) -> None:

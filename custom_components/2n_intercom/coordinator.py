@@ -281,6 +281,9 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
         self.config_entry = config_entry
         self._device_id: str | None = None
         self._bus_events_fired: dict[str, int] = {}
+        self._bus_event_listeners: list[
+            Callable[[str, datetime, dict[str, Any]], None]
+        ] = []
         self._last_call_state: dict[str, Any] = {}
         self._ring_detected = False
         self._ring_count = 0
@@ -757,6 +760,13 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
             self._device_id = device.id
         return self._device_id
 
+    def async_add_bus_event_listener(
+        self, listener: Callable[[str, datetime, dict[str, Any]], None]
+    ) -> Callable[[], None]:
+        """Listen for parsed events on the HA event loop and return an unsubscribe."""
+        self._bus_event_listeners.append(listener)
+        return lambda: self._bus_event_listeners.remove(listener)
+
     def _fire_bus_event(
         self, event_type: str, timestamp: datetime, data: dict[str, Any]
     ) -> None:
@@ -772,6 +782,12 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
         }
         self.hass.bus.async_fire(EVENT_2N_INTERCOM, payload)
         self._bus_events_fired[event_type] = self._bus_events_fired.get(event_type, 0) + 1
+        for listener in tuple(self._bus_event_listeners):
+            try:
+                listener(event_type, timestamp, data.copy())
+            except Exception as err:  # pylint: disable=broad-except
+                # Exception details can contain event attributes such as names.
+                _LOGGER.warning("Event listener failed (%s)", type(err).__name__)
 
     @staticmethod
     def _event_timestamp(event: dict[str, Any]) -> datetime:
@@ -1326,7 +1342,13 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
         while not self._log_listener_stopped:
             subscription_id: int | None = None
             try:
+                previous_caps = self._log_caps
                 await self._async_refresh_log_caps()
+                if (
+                    self._log_caps != previous_caps
+                    and hasattr(self, "async_update_listeners")
+                ):
+                    self.async_update_listeners()
                 log_events = self._build_log_event_list()
                 self._log_resubscribe_requested = False
                 subscription_id = await self.api.async_subscribe_log(log_events)
@@ -1485,13 +1507,16 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
         return result
 
     async def async_initialize_static_caches(self) -> None:
-        """Fetch device metadata that does not change at runtime.
+        """Fetch initial device metadata before setting up the platforms.
 
         Called once during ``async_setup_entry``. ``switch/caps`` and
         ``io/caps`` are static device descriptors; refetching them every five
         seconds wastes ~17k device requests/day. We resolve them here so the
-        per-tick update path can stay focused on real status data.
+        per-tick update path can stay focused on real status data. Log caps
+        are needed for entity discovery and are also refreshed by the listener.
         """
+        await self._async_refresh_log_caps()
+
         if self._system_info is None:
             try:
                 self._system_info = await self.api.async_get_system_info()

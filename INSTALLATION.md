@@ -74,6 +74,7 @@ After setup you should see:
 - `image.<name>_last_ring` — snapshot captured at the last ring, created when the camera is enabled; a failed capture keeps the previous image
 - `image.<name>_last_access` — snapshot captured at the last granted access, including API access; requires an enabled camera but not event picture saving
 - `event.<name>_doorbell` — one `ring` event per intercom-started ring, with the `button` attribute (call-button number) when the device reports it
+- `event.<name>_access` — access-control activity and automation triggers when the intercom advertises access events, even with the doorbell disabled. See [Access event entity](README.md#access-event-entity) for an automation example and recorder privacy settings
 - `binary_sensor.<name>_input_1` — real device input state
 - Additional input and tamper binary sensors for the ports reported by the device, including extension modules (enabled by default)
 - `binary_sensor.<name>_relay_1_active` — real cached relay state

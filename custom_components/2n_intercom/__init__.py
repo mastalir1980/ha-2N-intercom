@@ -107,7 +107,7 @@ def _get_platforms(
 
     if _get_option(entry, CONF_ENABLE_DOORBELL, DEFAULT_ENABLE_DOORBELL):
         platforms.append("binary_sensor")
-        platforms.append("event")
+    platforms.append("event")
 
     # Switch platform is always loaded — it auto-detects enabled relays
     # from the device's switch/caps endpoint. Cover is only added when
@@ -624,8 +624,6 @@ async def async_setup_entry(
                     )
                 )
 
-    await coordinator.async_start_log_listener()
-
     # Stop the long-poll log listener early in HA shutdown so the in-flight
     # /api/log/pull request can wind down before HA's final-writes stage,
     # otherwise the task is reported as "still running after final writes
@@ -683,6 +681,9 @@ async def async_setup_entry(
     # same set even if the user later changes options that would shift
     # _get_platforms() output (e.g. adding gate-type relays adds cover).
     entry.runtime_data.loaded_platforms = list(platforms)
+
+    # Give entities a chance to register before the first log batch arrives.
+    await coordinator.async_start_log_listener()
 
     return True
 

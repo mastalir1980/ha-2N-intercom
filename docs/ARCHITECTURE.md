@@ -26,7 +26,7 @@ Diagramy (otevři v [excalidraw.com](https://excalidraw.com) nebo VS Code rozš�
 | `camera.py` | `MjpegCamera` – live view (RTSP/MJPEG/JPEG snapshot stream). |
 | `event_pictures.py` | Opt-in local-media JPEG history: executor-only file IO, shared 10-second capture throttle, retention and last-ring restore. |
 | `binary_sensor.py` | IO inputs, relay-active, motion; no doorbell binary sensor. |
-| `event.py` | Doorbell events (`EventDeviceClass.DOORBELL`) for HomeKit camera auto-linking. |
+| `event.py` | Doorbell events (`EventDeviceClass.DOORBELL`) for HomeKit camera auto-linking and a separate access event entity. |
 | `switch.py` | Door relé – dynamicky objevené z `/api/switch/caps`. |
 | `cover.py` | Gate relé (garážová vrata) – jen pro relé typu `gate`. |
 | `sensor.py` | Diagnostika: SIP registrace, stav hovoru. |
@@ -163,9 +163,13 @@ readable. Redaction does not mutate config entry data or coordinator caches.
 2. `async_initialize_static_caches()` jednorázově načte *statické* deskriptory:
    `system/info`, `system/caps`, `switch/caps`, `io/caps`, camera transport.
    (Refetch každých pár sekund by zbytečně generoval ~17k requestů/den.)
+   It also reads `log/caps` for access entity discovery; the listener refreshes
+   those caps later.
 3. `async_config_entry_first_refresh()` načte první stav.
-4. Nastartuje se log-listener jako background task pod config entry.
-5. Forward platformy → entity se vytvoří z cache.
+4. Forward platforms and create the entities from cached capabilities. If
+   access caps are not yet known, a coordinator listener can add the access
+   entity once the device advertises support.
+5. Start the log listener as a config-entry background task.
 
 ### 2. Události (hlavní cesta – `local_push`)
 Background task `_async_log_listener_loop`:
@@ -182,6 +186,10 @@ Background task `_async_log_listener_loop`:
    entity. No credentials or raw params are forwarded. Device registry lookup is
    lazy and retries until the shared device exists. Directory name back-fill
    updates coordinator state only and never re-fires a bus event.
+   Immediately after bus publication, guarded callbacks deliver each parsed
+   event to interested entities. The access entity uses this callback, not the
+   last event in the coordinator cache, and persists only its allowlisted
+   attributes through Home Assistant's `EventEntity` restore mechanism.
 4. `_publish_event_state()` publishes the latest state once per pull batch and
    calls `async_update_listeners()` so entities update. Diagnostics `event_bus`
    reports the active subscription's bus types and counts since setup, without

@@ -201,7 +201,7 @@ b.box(760, plat_y + 165, 200, 40, "cover.py (gate relays)", BLUE, font=13)
 b.box(760, plat_y + 220, 200, 40, "sensor.py (SIP · call state)", BLUE, font=13)
 b.box(760, plat_y + 275, 200, 40, "diagnostics.py", GRAY, font=13)
 b.box(760, plat_y + 330, 200, 40, "entity.py (shared base)", GRAY, font=13)
-b.box(760, plat_y + 385, 200, 40, "event.py (doorbell rings)", BLUE, font=13)
+b.box(760, plat_y + 385, 200, 40, "event.py (doorbell · access)", BLUE, font=13)
 
 # Arrows
 b.arrow(280, 185, 360, 200, color="#6741d9", label="setup")
@@ -231,7 +231,8 @@ steps = [
     "subscription id",
     "loop: /api/log/pull (timeout=1s)",
     "events: CallStateChanged,\nSwitchStateChanged, InputChanged,\nMotionDetected, ConfigurationChanged…",
-    "_process_log_event() patches\ncached status in place",
+    "_process_log_event() patches the cache\nand fires a bus event for each ring or access",
+    "Access event entity writes state\nonce per access bus event",
     "async_update_listeners()",
     "is_on / native_value / ring event\nread from cache → UI update",
 ]
@@ -242,10 +243,10 @@ for i, s in enumerate(steps):
     y += 76
 
 # side arrows showing direction
-b.arrow(150, 120, 150, 720, color="#e03131", dashed=True)
-b.arrow(430, 120, 430, 720, color="#e8590c", dashed=True)
-b.arrow(750, 120, 750, 720, color="#2f9e44", dashed=True)
-b.arrow(1070, 120, 1070, 720, color="#1971c2", dashed=True)
+b.arrow(150, 120, 150, 760, color="#e03131", dashed=True)
+b.arrow(430, 120, 430, 760, color="#e8590c", dashed=True)
+b.arrow(750, 120, 750, 760, color="#2f9e44", dashed=True)
+b.arrow(1070, 120, 1070, 760, color="#1971c2", dashed=True)
 
 b.label(40, 760,
         "Polling every scan_interval (default 60s) is only a safety net:\n"

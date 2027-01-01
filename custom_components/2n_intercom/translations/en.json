@@ -249,6 +249,25 @@
       }
     },
     "event": {
+      "access": {
+        "name": "Access",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "card_entered": "Card presented",
+              "code_entered": "Code entered",
+              "mobile_key_entered": "Mobile key presented",
+              "fingerprint_entered": "Fingerprint scanned",
+              "user_authenticated": "User authenticated",
+              "user_rejected": "User rejected",
+              "access_taken": "Access taken",
+              "access_blocked": "Access blocked",
+              "access_limited": "Access limited",
+              "api_access_requested": "API access requested"
+            }
+          }
+        }
+      },
       "doorbell": {
         "name": "Doorbell",
         "state_attributes": {
