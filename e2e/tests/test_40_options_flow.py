@@ -8,6 +8,8 @@ API and checks it against the 2N ground truth (switch caps):
 * no step offers the ``go_back`` field; submissions only move forward
 * saved options stay unchanged at each intermediate step and after aborting
   the final form without submitting it
+* relay choices match enabled 2N relays; deselecting all leads to a final Camera
+  form, and aborting leaves the saved options alone
 * grant-access user options show the names returned by the device directory
 * event picture saving requires retention, without saving the options draft
 
@@ -39,37 +41,39 @@ def _field_names(step: dict[str, Any]) -> set[str]:
     return {f.get("name") for f in step.get("data_schema", [])}
 
 
-def _current_options(entry: dict) -> dict:
-    return dict(entry.get("options") or {})
+def _saved_entry(ha, entry_id: str) -> dict:
+    return ha.get_json(f"/api/diagnostics/config_entry/{entry_id}")["data"]["entry"]
 
 
-def _assert_options_unchanged(ha, options_before: dict) -> None:
-    unchanged = _current_options(ha.entries()[0]) == options_before
+def _assert_options_unchanged(ha, entry_id: str, options_before: dict) -> None:
+    unchanged = _saved_entry(ha, entry_id)["options"] == options_before
     assert unchanged, "The options draft must not be saved"
 
 
 def test_options_flow_last_step_and_forward_only_navigation(ha, twon, entry) -> None:
-    options_before = _current_options(entry)
+    entry_id = entry["entry_id"]
+    saved_entry = _saved_entry(ha, entry_id)
+    options_before = saved_entry["options"]
 
-    # Ground truth from the device: how many enabled relays the options
-    # flow will offer steps for.
-    relays = [s for s in twon.switch_caps() if s.get("enabled")]
-    options = entry.get("options") or {}
-    data = entry.get("data") or {}
-    camera_enabled = options.get("enable_camera", data.get("enable_camera", True))
+    enabled = {cap["switch"] for cap in twon.switch_caps() if cap.get("enabled")}
+    selected = enabled - set(options_before.get("hidden_relays", []))
+    camera_enabled = options_before.get(
+        "enable_camera", saved_entry["data"].get("enable_camera", True)
+    )
     steps = ["device"]
-    if camera_enabled:
+    camera_caps = twon.camera_caps() if camera_enabled else {}
+    if camera_caps.get("jpegResolution") or camera_caps.get("sources"):
         steps.append("camera")
-    steps.extend(["relay"] * len(relays))
+    steps.extend(["relay"] * len(selected))
 
-    flow = ha.options_flow_start(entry["entry_id"])
+    flow = ha.options_flow_start(entry_id)
     flow_id = flow["flow_id"]
     try:
         for index, step_id in enumerate(steps):
             assert flow["type"] == "form" and flow["step_id"] == step_id, flow
             assert flow["last_step"] is (index == len(steps) - 1)
             assert "go_back" not in _field_names(flow)
-            assert _current_options(ha.entries()[0]) == options_before
+            _assert_options_unchanged(ha, entry_id, options_before)
 
             if step_id == "device":
                 keypress_field = next(
@@ -98,16 +102,50 @@ def test_options_flow_last_step_and_forward_only_navigation(ha, twon, entry) -> 
     finally:
         ha.options_flow_abort(flow_id)
 
-    assert _current_options(ha.entries()[0]) == options_before
+    _assert_options_unchanged(ha, entry_id, options_before)
+
+
+def test_options_flow_relay_selection_matches_caps_and_aborts_all_deselected(ha, twon, entry):
+    """Check the complete selector and leave the all-deselected draft unsaved."""
+    entry_id = entry["entry_id"]
+    options_before = _saved_entry(ha, entry_id)["options"]
+    enabled = {str(cap["switch"]) for cap in twon.switch_caps() if cap.get("enabled")}
+    assert enabled, "staging must expose at least one enabled relay to test deselection"
+
+    flow = ha.options_flow_start(entry_id)
+    flow_id = flow["flow_id"]
+    try:
+        assert flow["type"] == "form" and flow["step_id"] == "device"
+        relay_field = next(f for f in flow["data_schema"] if f["name"] == "relays_in_ha")
+        relay_selector = relay_field["selector"]["select"]
+        assert relay_selector["multiple"] is True
+        values = [option["value"] for option in relay_selector["options"]]
+        assert len(values) == len(enabled) and set(values) == enabled
+        hidden = {str(number) for number in options_before.get("hidden_relays", [])}
+        assert set(relay_field["default"]) == enabled - hidden
+
+        assert "enable_camera" in _field_names(flow), "staging needs a camera to abort before saving"
+        payload = _defaults_payload(flow)
+        payload.update(relays_in_ha=[], enable_camera=True)
+        flow = ha.options_flow_submit(flow_id, payload)
+        assert flow["type"] == "form" and flow["step_id"] == "camera"
+        assert flow["last_step"] is True, "No relay steps should follow the Camera form"
+        _assert_options_unchanged(ha, entry_id, options_before)
+    finally:
+        ha.options_flow_abort(flow_id)
+
+    _assert_options_unchanged(ha, entry_id, options_before)
 
 
 def test_options_flow_event_picture_retention_required(ha, entry) -> None:
     """Camera options reject saving pictures without retention, without saving."""
-    options_before = _current_options(entry)
-    data = entry.get("data") or {}
+    entry_id = entry["entry_id"]
+    saved_entry = _saved_entry(ha, entry_id)
+    options_before = saved_entry["options"]
+    data = saved_entry["data"]
     if not options_before.get("enable_camera", data.get("enable_camera", True)):
         pytest.skip("camera is switched off in the entry options")
-    flow = ha.options_flow_start(entry["entry_id"])
+    flow = ha.options_flow_start(entry_id)
     flow_id = flow["flow_id"]
     try:
         assert flow["type"] == "form" and flow["step_id"] == "device", (
@@ -116,14 +154,19 @@ def test_options_flow_event_picture_retention_required(ha, entry) -> None:
         if "enable_camera" not in _field_names(flow):
             pytest.skip("device reports no camera")
         assert flow["last_step"] is False, "Never submit a final saving step"
-        flow = ha.options_flow_submit(flow_id, _defaults_payload(flow))
+        payload = _defaults_payload(flow)
+        if payload.get("relays_in_ha") == []:
+            # Keep Camera intermediate even if saved options hide every relay.
+            relay_field = next(f for f in flow["data_schema"] if f["name"] == "relays_in_ha")
+            payload["relays_in_ha"] = [relay_field["selector"]["select"]["options"][0]["value"]]
+        flow = ha.options_flow_submit(flow_id, payload)
         assert flow["type"] == "form" and flow["step_id"] == "camera", (
             "Expected the options Camera form"
         )
         assert {
             "save_event_pictures", "event_picture_retention_days"
         } <= _field_names(flow)
-        _assert_options_unchanged(ha, options_before)
+        _assert_options_unchanged(ha, entry_id, options_before)
         assert flow["last_step"] is False, "Never submit a final saving step"
 
         payload = _defaults_payload(flow)
@@ -136,11 +179,11 @@ def test_options_flow_event_picture_retention_required(ha, entry) -> None:
         assert flow.get("errors", {}).get("event_picture_retention_days") == (
             "retention_required"
         )
-        _assert_options_unchanged(ha, options_before)
+        _assert_options_unchanged(ha, entry_id, options_before)
     finally:
         ha.options_flow_abort(flow_id)
 
-    _assert_options_unchanged(ha, options_before)
+    _assert_options_unchanged(ha, entry_id, options_before)
 
 
 def test_grant_access_user_labels_match_directory(ha, twon, entry) -> None:
@@ -149,8 +192,9 @@ def test_grant_access_user_labels_match_directory(ha, twon, entry) -> None:
     named_count = len(named_users)
     assert named_count > 0, f"Named directory users available: {named_count}"
 
-    options_before = _current_options(entry)
-    flow = ha.options_flow_start(entry["entry_id"])
+    entry_id = entry["entry_id"]
+    options_before = _saved_entry(ha, entry_id)["options"]
+    flow = ha.options_flow_start(entry_id)
     flow_id = flow["flow_id"]
     try:
         is_device_form = flow.get("type") == "form" and flow.get("step_id") == "device"
@@ -178,5 +222,4 @@ def test_grant_access_user_labels_match_directory(ha, twon, entry) -> None:
     finally:
         ha.options_flow_abort(flow_id)
 
-    options_unchanged = _current_options(ha.entries()[0]) == options_before
-    assert options_unchanged, "Aborting the directory check must not save options"
+    _assert_options_unchanged(ha, entry_id, options_before)

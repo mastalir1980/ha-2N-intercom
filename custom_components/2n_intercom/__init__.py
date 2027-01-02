@@ -41,6 +41,7 @@ from .const import (
     CONF_MAC,
     CONF_PROTOCOL,
     CONF_RELAY_DEVICE_TYPE,
+    CONF_RELAY_NUMBER,
     CONF_RELAYS,
     CONF_RTSP_PASSWORD,
     CONF_RTSP_USERNAME,
@@ -69,6 +70,7 @@ from .coordinator import (
     async_delete_basic_auth_issue,
 )
 from .event_pictures import EventPictureStore, resolve_media_location
+from .relay_options import get_hidden_relays
 
 if TYPE_CHECKING:
     from .coordinator import TwoNIntercomConfigEntry
@@ -111,13 +113,15 @@ def _get_platforms(
 
     # Switch platform is always loaded — it auto-detects enabled relays
     # from the device's switch/caps endpoint. Cover is only added when
-    # the user has explicitly configured a relay as gate-type.
+    # the user has configured a visible relay as gate-type.
     platforms.append("switch")
 
     relays_raw = _get_option(entry, CONF_RELAYS, [])
     relays: list[Any] = list(relays_raw) if isinstance(relays_raw, list) else []
+    hidden_relays = get_hidden_relays(entry)
     if any(
         r.get(CONF_RELAY_DEVICE_TYPE) == DEVICE_TYPE_GATE
+        and r.get(CONF_RELAY_NUMBER) not in hidden_relays
         for r in relays
         if isinstance(r, dict)
     ):
@@ -698,6 +702,15 @@ async def async_setup_entry(
     if legacy_doorbell:
         registry.async_remove(legacy_doorbell)
         _LOGGER.info("Removed legacy doorbell binary sensor %s", legacy_doorbell)
+
+    for relay_number in get_hidden_relays(entry):
+        for domain in ("switch", "cover"):
+            entity_id = registry.async_get_entity_id(
+                domain, DOMAIN, f"{entry.entry_id}_{domain}_{relay_number}"
+            )
+            if entity_id:
+                registry.async_remove(entity_id)
+                _LOGGER.info("Removed %s: relay excluded from Home Assistant", entity_id)
 
     platforms = _get_platforms(entry, camera_present)
     await hass.config_entries.async_forward_entry_setups(entry, platforms)

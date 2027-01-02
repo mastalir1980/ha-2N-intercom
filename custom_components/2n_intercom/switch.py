@@ -1,10 +1,9 @@
 """Switch platform for 2N Intercom.
 
-Automatically creates a switch entity for every enabled relay reported
-by the device's ``/api/switch/caps`` endpoint.  No manual relay
-configuration is required — the integration discovers relays at setup
-time and uses the device's ``switchOnDuration`` as the default pulse
-length.
+Automatically creates a switch entity for each enabled door relay reported
+by the device's ``/api/switch/caps`` endpoint unless excluded in Configure.
+No manual relay configuration is required — the integration discovers relays
+at setup and uses the device's ``switchOnDuration`` as the default pulse length.
 
 Entities are added and removed dynamically as relays are enabled or
 disabled on the device — no HA restart required.
@@ -41,6 +40,7 @@ from .const import (
 )
 from .coordinator import TwoNIntercomCoordinator, TwoNIntercomRuntimeData
 from .entity import TwoNIntercomEntity, io_ports_of_type, is_io_port_on
+from .relay_options import get_hidden_relays
 
 if TYPE_CHECKING:
     from .coordinator import TwoNIntercomConfigEntry
@@ -125,12 +125,13 @@ async def async_setup_entry(
         switch_caps = coordinator.switch_caps
         caps_switches = switch_caps.get("switches") or []
         user_overrides = _get_user_relay_overrides(config_entry)
+        hidden_relays = get_hidden_relays(config_entry)
         eligible: list[dict[str, Any]] = []
         for cap in caps_switches:
             if not isinstance(cap, dict) or not cap.get("enabled"):
                 continue
             relay_number = cap.get("switch")
-            if not isinstance(relay_number, int):
+            if not isinstance(relay_number, int) or relay_number in hidden_relays:
                 continue
             override = user_overrides.get(relay_number, {})
             if override.get(CONF_RELAY_DEVICE_TYPE) == DEVICE_TYPE_GATE:

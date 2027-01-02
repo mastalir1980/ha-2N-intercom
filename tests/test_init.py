@@ -857,6 +857,51 @@ class IntegrationSetupTests(unittest.IsolatedAsyncioTestCase):
             await self.init_module.async_unload_entry(hass, entry)
         hass.entity_registry.async_remove.assert_not_called()
 
+    async def test_setup_removes_only_hidden_relay_entities_before_forwarding(self) -> None:
+        entry = FakeConfigEntry(
+            "entry-1",
+            {"host": "example.invalid", "port": 443,
+             "username": "test-user", "password": "test-password"},
+            options={
+                "hidden_relays": [1],
+                "relays": [{"relay_number": 1, "relay_device_type": "gate"}],
+            },
+        )
+        hass = FakeHass([entry])
+        remaining = {
+            ("switch", "2n_intercom", "entry-1_switch_2"): "switch.visible",
+            ("cover", "2n_intercom", "entry-1_cover_3"): "cover.visible",
+            ("switch", "2n_intercom", "entry-1_io_relay1"): "switch.io_output",
+            ("binary_sensor", "2n_intercom", "entry-1_relay_1_active"): "binary_sensor.active",
+            ("switch", "2n_intercom", "entry-2_switch_1"): "switch.other_entry",
+            ("cover", "2n_intercom", "entry-2_cover_1"): "cover.other_entry",
+            ("switch", "other_integration", "entry-1_switch_1"): "switch.other_integration",
+        }
+        entities = {
+            **remaining,
+            ("switch", "2n_intercom", "entry-1_switch_1"): "switch.hidden",
+            ("cover", "2n_intercom", "entry-1_cover_1"): "cover.hidden",
+        }
+        hass.entity_registry.async_get_entity_id.side_effect = (
+            lambda domain, platform, uid: entities.get((domain, platform, uid))
+        )
+        hass.entity_registry.async_remove.side_effect = lambda eid: entities.pop(
+            next(key for key, value in entities.items() if value == eid)
+        )
+
+        async def forward(entry, platforms):
+            self.assertEqual(entities, remaining)
+            self.assertIn("switch", platforms)
+            self.assertNotIn("cover", platforms)
+
+        with (
+            patch.object(self.init_module, "TwoNIntercomAPI", FakeAPI),
+            patch.object(hass.config_entries, "async_forward_entry_setups", forward),
+        ):
+            self.assertTrue(await self.init_module.async_setup_entry(hass, entry))
+            await self.init_module.async_unload_entry(hass, entry)
+        self.assertEqual(hass.entity_registry.async_remove.call_count, 2)
+
     async def test_setup_registers_and_dispatches_call_services(self) -> None:
         init_module = self.init_module
         const_module = self.const_module
@@ -2195,6 +2240,22 @@ class PlatformSelectionTests(unittest.TestCase):
     def test_image_platform_skipped_without_camera(self) -> None:
         entry = FakeConfigEntry("entry-1", {"enable_camera": False})
         self.assertNotIn("image", self.init_module._get_platforms(entry))
+
+    def test_cover_platform_requires_a_visible_gate(self) -> None:
+        relays = [
+            {"relay_number": 1, "relay_device_type": "gate"},
+            {"relay_number": 2, "relay_device_type": "gate"},
+            {"relay_number": 3, "relay_device_type": "door"},
+        ]
+        for options, expected in (
+            ({}, True),
+            ({"hidden_relays": [1]}, True),
+            ({"hidden_relays": [1, 2]}, False),
+            ({"hidden_relays": "1"}, True),
+        ):
+            with self.subTest(options=options):
+                entry = FakeConfigEntry("entry-1", {"relays": relays}, options=options)
+                self.assertEqual("cover" in self.init_module._get_platforms(entry), expected)
 
     def test_event_platform_is_forwarded_regardless_of_doorbell_option(self) -> None:
         for data, options, enabled in (

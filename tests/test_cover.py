@@ -140,6 +140,19 @@ class CoverPlatformTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(added), 1)
         self.assertEqual(added[0]._attr_unique_id, "entry-1_cover_1")
 
+    async def test_setup_entry_skips_hidden_gate_relays(self) -> None:
+        entry = FakeConfigEntry("entry-1", {"name": "Front Door"})
+        entry.runtime_data = types.SimpleNamespace(coordinator=FakeCoordinator())
+        relays = [self._make_relay_config(relay_number=n) for n in (1, 2)]
+        for hidden, expected in (([1], ["entry-1_cover_2"]), ([1, 2], [])):
+            with self.subTest(hidden=hidden):
+                entry.options = {"relays": relays, "hidden_relays": hidden}
+                added = []
+                await self.cover_module.async_setup_entry(
+                    None, entry, lambda entities, _: added.extend(entities),
+                )
+                self.assertEqual([entity._attr_unique_id for entity in added], expected)
+
     async def test_setup_entry_skips_door_type_relay(self) -> None:
         cover_module = self.cover_module
         coordinator = FakeCoordinator()

@@ -340,8 +340,10 @@ koordinátoru) porovná `switch/caps` (`enabled` relé) s registrem a:
 - přidá entity pro nově povolená relé,
 - odebere entity pro relé, která zmizela (přes `entity_registry`).
 
-Relé označené uživatelem jako `gate` se přeskočí ve switch a místo toho vznikne
-`cover`.
+Logical relays excluded in Configure are stored by number in `hidden_relays`.
+Setup removes their switch and cover registry entries before forwarding
+platforms. Switch discovery skips those numbers on every update. A saved gate
+override creates a cover instead of a switch, unless the relay is excluded.
 
 ---
 
