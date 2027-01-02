@@ -122,12 +122,20 @@ def test_doorbell_event_is_available_and_shares_camera_device(ha, entry, registr
         and ent.get("unique_id") == f"{entry['entry_id']}_doorbell"
     ]
     assert not legacy, "legacy doorbell binary sensor still exists in the entity registry"
-    doorbells = [
-        ent for ent in registry
-        if ent["entity_id"].startswith("event.")
-        and ha.state(ent["entity_id"])["attributes"].get("device_class") == "doorbell"
-    ]
-    assert len(doorbells) == 1, "the entry must have exactly one doorbell event entity"
+    doorbells = []
+    for ent in registry:
+        entity_id = ent["entity_id"]
+        if not entity_id.startswith("event."):
+            continue
+        if ent.get("disabled_by"):
+            # Disabled entities have a registry entry but no state.
+            details = ha.ws({"type": "config/entity_registry/get", "entity_id": entity_id})
+            device_class = details["device_class"] or details["original_device_class"]
+        else:
+            device_class = ha.state(entity_id)["attributes"].get("device_class")
+        if device_class == "doorbell":
+            doorbells.append(entity_id)
+    assert doorbells == [doorbell["entity_id"]], f"expected exactly one doorbell event: {doorbells}"
 
     camera = find_by_suffix(registry, entry["entry_id"], "camera")
     assert camera is not None, "camera entity was not created"
@@ -157,6 +165,36 @@ def test_access_event_entity_follows_log_caps(ha, entry, registry, twon):
             "access event entity is not on the intercom device"
         )
         assert ha.state(access["entity_id"])["state"] != "unavailable"
+
+
+def test_security_entities_follow_log_caps(entry, registry, twon):
+    """Check security entity registration without generating any events."""
+    caps = set(twon.log_caps())
+    entry_id = entry["entry_id"]
+    # The physical input entities are independently checked against io/caps
+    # and io/status by test_io_input_entities_match_device.
+    io_prefix = f"{entry_id}_io_"
+    has_tamper_input = any(
+        entity["entity_id"].startswith("binary_sensor.")
+        and entity["unique_id"].startswith(io_prefix)
+        and (entity["unique_id"] == f"{io_prefix}tamper" or entity["unique_id"].endswith(".tamper"))
+        for entity in registry
+    )
+    for event, domain, suffix in (
+        ("TamperSwitchActivated", "binary_sensor", "tamper"),
+        ("UnauthorizedDoorOpen", "binary_sensor", "unauthorized_door_open"),
+        ("DoorOpenTooLong", "binary_sensor", "door_open_too_long"),
+        ("SilentAlarm", "event", "silent_alarm"),
+        ("LoginBlocked", "event", "login_blocked"),
+    ):
+        entity = find_by_suffix(registry, entry_id, suffix)
+        expected = event in caps and (event != "TamperSwitchActivated" or not has_tamper_input)
+        assert (entity is not None) == expected, (
+            f"{suffix}: HA present={entity is not None}, 2N supports {event}={event in caps}, "
+            f"physical tamper input={has_tamper_input}"
+        )
+        if entity is not None:
+            assert entity["entity_id"].startswith(f"{domain}.")
 
 
 def _relay_entities(registry, entry_id, platform="switch"):

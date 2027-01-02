@@ -77,6 +77,7 @@ After setup you should see:
 - `event.<name>_access` — access-control activity and automation triggers when the intercom advertises access events, even with the doorbell disabled. See [Access event entity](README.md#access-event-entity) for an automation example and recorder privacy settings
 - `binary_sensor.<name>_input_1` — real device input state
 - Additional input and tamper binary sensors for the ports reported by the device, including extension modules (enabled by default)
+- [Security entities](README.md#security-entities) — door alarms, fallback tamper sensor, silent alarm and login blocked, depending on the advertised events. Configure a door contact before enabling the door alarms.
 - `binary_sensor.<name>_relay_1_active` — real cached relay state
 - `sensor.<name>_sip_registration` — SIP registration diagnostic
 - `sensor.<name>_call_state` — call state with `active_session_id` attribute
@@ -98,7 +99,7 @@ If you run the HA HomeKit Bridge, include only the camera in **Accessory** mode.
 - **Door relay** — call `switch.turn_on` (the relay self-resets after the configured pulse duration)
 - **Gate relay** — call `cover.open_cover` / `cover.close_cover`
 - **Last-ring image** — use the image entity on a dashboard or in notifications to show who rang, rather than the current camera view
-- **Event bus** — trigger automations on `2n_intercom_event` for rings and access-control events (see [Event bus](#event-bus-2n_intercom_event))
+- **Event bus** — trigger automations on `2n_intercom_event` for rings, access-control events and security events (see [Event bus](#event-bus-2n_intercom_event))
 - **Blueprint** — use the ready-made [doorbell notification blueprint](blueprints/doorbell_notification_answer_hangup.yaml) to send notifications with Answer, Hang Up, and an optional Unlock button for a relay on the same intercom. See the [setup and security notes](README.md#blueprint-doorbell-notification-with-answerhangup).
 
 Upgrading to v1.5.0 removes the old doorbell binary sensor and its registry entry

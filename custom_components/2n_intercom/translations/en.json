@@ -238,6 +238,15 @@
       "io_tamper": {
         "name": "Tamper {port}"
       },
+      "tamper": {
+        "name": "Tamper"
+      },
+      "unauthorized_door_open": {
+        "name": "Unauthorized door opening"
+      },
+      "door_open_too_long": {
+        "name": "Door open too long"
+      },
       "relay_1_active": {
         "name": "Relay 1 active"
       }
@@ -271,6 +280,26 @@
               "access_blocked": "Access blocked",
               "access_limited": "Access limited",
               "api_access_requested": "API access requested"
+            }
+          }
+        }
+      },
+      "silent_alarm": {
+        "name": "Silent alarm",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "silent_alarm": "Silent alarm"
+            }
+          }
+        }
+      },
+      "login_blocked": {
+        "name": "Login blocked",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "login_blocked": "Login blocked"
             }
           }
         }

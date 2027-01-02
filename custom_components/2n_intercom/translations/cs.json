@@ -238,6 +238,15 @@
       "io_tamper": {
         "name": "Sabotáž {port}"
       },
+      "tamper": {
+        "name": "Otevření krytu"
+      },
+      "unauthorized_door_open": {
+        "name": "Neoprávněné otevření dveří"
+      },
+      "door_open_too_long": {
+        "name": "Dveře otevřené příliš dlouho"
+      },
       "relay_1_active": {
         "name": "Relé 1 aktivní"
       }
@@ -271,6 +280,26 @@
               "access_blocked": "Přístup zablokován",
               "access_limited": "Přístup omezen",
               "api_access_requested": "Vyžádán přístup přes API"
+            }
+          }
+        }
+      },
+      "silent_alarm": {
+        "name": "Tichý alarm",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "silent_alarm": "Tichý alarm"
+            }
+          }
+        }
+      },
+      "login_blocked": {
+        "name": "Přihlášení zablokováno",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "login_blocked": "Přihlášení zablokováno"
             }
           }
         }

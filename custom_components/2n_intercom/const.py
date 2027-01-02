@@ -135,6 +135,19 @@ ACCESS_BUS_EVENT_TYPES: dict[str, str] = {
     "AccessLimited": "access_limited",
     "ApiAccessRequested": "api_access_requested",
 }
+SECURITY_STATE_LOG_EVENTS = (
+    "TamperSwitchActivated",
+    "UnauthorizedDoorOpen",
+    "DoorOpenTooLong",
+)
+SECURITY_LOG_EVENTS = (*SECURITY_STATE_LOG_EVENTS, "SilentAlarm", "LoginBlocked")
+SECURITY_BUS_EVENT_TYPES: dict[str, str] = {
+    "TamperSwitchActivated": "tamper_switch",
+    "UnauthorizedDoorOpen": "unauthorized_door_open",
+    "DoorOpenTooLong": "door_open_too_long",
+    "SilentAlarm": "silent_alarm",
+    "LoginBlocked": "login_blocked",
+}
 # Signals a directory change; used to invalidate the uuid -> name cache.
 DIRECTORY_CHANGED_EVENT = "DirectoryChanged"
 # Optional key press event, subscribed only with ring_on_keypress.

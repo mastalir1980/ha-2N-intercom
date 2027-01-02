@@ -25,8 +25,8 @@ Diagramy (otevři v [excalidraw.com](https://excalidraw.com) nebo VS Code rozš�
 | `entity.py` | Sdílená základní entita (`device_info`, `available`, `has_entity_name`). |
 | `camera.py` | `MjpegCamera` – live view (RTSP/MJPEG/JPEG snapshot stream). |
 | `event_pictures.py` | Opt-in local-media JPEG history: executor-only file IO, shared 10-second capture throttle, retention and last-ring restore. |
-| `binary_sensor.py` | IO inputs, relay-active, motion; no doorbell binary sensor. |
-| `event.py` | Doorbell events (`EventDeviceClass.DOORBELL`) for HomeKit camera auto-linking and a separate access event entity. |
+| `binary_sensor.py` | IO inputs, relay-active, motion and log-driven security alarms; no doorbell binary sensor. |
+| `event.py` | Doorbell events (`EventDeviceClass.DOORBELL`) for HomeKit camera auto-linking, plus access, silent alarm and login blocked events. |
 | `switch.py` | Door relé – dynamicky objevené z `/api/switch/caps`. |
 | `cover.py` | Gate relé (garážová vrata) – jen pro relé typu `gate`. |
 | `sensor.py` | Diagnostika: SIP registrace, stav hovoru. |
@@ -164,12 +164,15 @@ readable. Redaction does not mutate config entry data or coordinator caches.
 2. `async_initialize_static_caches()` jednorázově načte *statické* deskriptory:
    `system/info`, `system/caps`, `switch/caps`, `io/caps`, camera transport.
    (Refetch každých pár sekund by zbytečně generoval ~17k requestů/den.)
-   It also reads `log/caps` for access entity discovery; the listener refreshes
+   It also reads `log/caps` for access and security entity discovery; the listener refreshes
    those caps later.
 3. `async_config_entry_first_refresh()` načte první stav.
-4. Forward platforms and create the entities from cached capabilities. If
-   access caps are not yet known, a coordinator listener can add the access
-   entity once the device advertises support.
+4. Forward platforms and create the entities from cached capabilities.
+   `binary_sensor` and `event` load independently of the doorbell setting;
+   the legacy IO, relay-active and motion sensors still follow that setting.
+   A coordinator listener can add access and security entities once the device
+   advertises support. The event-driven tamper sensor additionally needs IO
+   caps confirming that there is no physical tamper input.
 5. Start the log listener as a config-entry background task.
 
 ### 2. Události (hlavní cesta – `local_push`)
@@ -177,9 +180,12 @@ Background task `_async_log_listener_loop`:
 1. `subscribe` na události (`CallStateChanged`, `SwitchStateChanged`,
    `InputChanged`, `OutputChanged`, `RegistrationStateChanged`,
    `ConfigurationChanged`, `CapabilitiesChanged`, `DeviceState`,
-   volitelně `MotionDetected`).
-2. Smyčka `pull` (server blokuje `timeout=1s`).
-3. `_process_log_event()` patches the cache in place. Each accepted access event
+   volitelně `MotionDetected`, plus supported access and security events).
+2. Before the `pull` loop (server blocks for `timeout=1s`), every new
+   subscription resets the event-driven security states to `None` and notifies
+   listeners. There is no baseline API for these states; unseen catch-up
+   events can set them, but already-processed events are skipped.
+3. `_process_log_event()` patches the cache in place. Each accepted access or security event
    and each counted ring immediately fires `2n_intercom_event` on the HA bus,
    in device order, before the batch publishes coordinator state. Access payloads
    contain only parsed `AccessEvent` fields (fixed keys, unknown values `null`);
@@ -188,7 +194,7 @@ Background task `_async_log_listener_loop`:
    lazy and retries until the shared device exists. Directory name back-fill
    updates coordinator state only and never re-fires a bus event.
    Immediately after bus publication, guarded callbacks deliver each parsed
-   event to interested entities. The access entity uses this callback, not the
+   event to interested entities. The access and momentary security entities use this callback, not the
    last event in the coordinator cache, and persists only its allowlisted
    attributes through Home Assistant's `EventEntity` restore mechanism.
 4. `_publish_event_state()` publishes the latest state once per pull batch and

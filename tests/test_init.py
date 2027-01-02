@@ -1434,7 +1434,7 @@ class IntegrationSetupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entry_id, entry.entry_id)
         self.assertEqual(platforms.count("button"), 1)
         self.assertNotIn("camera", platforms)
-        self.assertNotIn("binary_sensor", platforms)
+        self.assertIn("binary_sensor", platforms)
 
         with patch.object(hass.config_entries, "async_unload_platforms", return_value=True) as unload:
             self.assertTrue(await self.init_module.async_unload_entry(hass, entry))
@@ -1566,10 +1566,10 @@ class IntegrationSetupTests(unittest.IsolatedAsyncioTestCase):
             options={"enable_camera": False, "enable_doorbell": False},
         )
         platforms = init_module._get_platforms(entry)
-        # The event platform still loads for access events.
+        # Both event platforms still load for the security entities.
         self.assertNotIn("camera", platforms)
         self.assertNotIn("image", platforms)
-        self.assertNotIn("binary_sensor", platforms)
+        self.assertIn("binary_sensor", platforms)
         self.assertIn("event", platforms)
         self.assertIn("switch", platforms)
         self.assertIn("sensor", platforms)
@@ -2257,18 +2257,18 @@ class PlatformSelectionTests(unittest.TestCase):
                 entry = FakeConfigEntry("entry-1", {"relays": relays}, options=options)
                 self.assertEqual("cover" in self.init_module._get_platforms(entry), expected)
 
-    def test_event_platform_is_forwarded_regardless_of_doorbell_option(self) -> None:
-        for data, options, enabled in (
-            ({}, {}, True),
-            ({"enable_doorbell": False}, {}, False),
-            ({"enable_doorbell": True}, {"enable_doorbell": False}, False),
-            ({"enable_doorbell": False}, {"enable_doorbell": True}, True),
+    def test_event_and_binary_sensor_platforms_load_regardless_of_doorbell(self) -> None:
+        for data, options in (
+            ({}, {}),
+            ({"enable_doorbell": False}, {}),
+            ({"enable_doorbell": True}, {"enable_doorbell": False}),
+            ({"enable_doorbell": False}, {"enable_doorbell": True}),
         ):
             with self.subTest(data=data, options=options):
                 entry = FakeConfigEntry("entry-1", data, options=options)
                 platforms = self.init_module._get_platforms(entry)
                 self.assertEqual(platforms.count("event"), 1)
-                self.assertEqual(platforms.count("binary_sensor"), int(enabled))
+                self.assertEqual(platforms.count("binary_sensor"), 1)
 
     def test_doorbell_event_platform_does_not_require_camera(self) -> None:
         entry = FakeConfigEntry(

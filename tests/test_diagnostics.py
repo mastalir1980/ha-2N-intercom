@@ -626,6 +626,43 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         for private in ("test-identity", "Test Identity Name", "PRIVATE-CARD", "user_uuid", "user_name"):
             self.assertNotIn(private, repr(bus))
 
+    async def test_security_diagnostics_contain_types_and_counts_but_no_payloads(self) -> None:
+        module = sys.modules["custom_components.2n_intercom.coordinator"]
+        entry = FakeConfigEntry()
+        hass = types.SimpleNamespace(bus=EventBus())
+        api_module = sys.modules["custom_components.2n_intercom.api"]
+        api = api_module.TwoNIntercomAPI("intercom.local", "test-user", "test-password")
+        coordinator = module.TwoNIntercomCoordinator(hass, api)
+        entry.runtime_data = module.TwoNIntercomRuntimeData(coordinator=coordinator, api=api)
+        events = {
+            "TamperSwitchActivated": {"state": "out"},
+            "UnauthorizedDoorOpen": {"state": "in"},
+            "DoorOpenTooLong": {"state": "out"},
+            "SilentAlarm": {
+                "ap": 0, "session": "private-session", "name": "Private Test Name",
+                "uuid": "private-uuid",
+            },
+            "LoginBlocked": {"address": "192.0.2.10"},
+        }
+        coordinator._log_caps = frozenset(events)
+        coordinator._subscribed_log_events = tuple(events)
+        for event, params in events.items():
+            coordinator._process_log_event({"event": event, "params": params})
+        result = await self.diag_module.async_get_config_entry_diagnostics(hass, entry)
+        types_ = [
+            "door_open_too_long", "login_blocked", "silent_alarm",
+            "tamper_switch", "unauthorized_door_open",
+        ]
+        self.assertEqual(result["event_bus"], {
+            "event": "2n_intercom_event", "types": types_, "fired": dict.fromkeys(types_, 1),
+        })
+        self.assertIsNone(result["access_control"]["last_access_event"])
+        for private in (
+            "Private Test Name", "private-uuid", "private-session", "192.0.2.10",
+            "source_address", "user_uuid", "user_name",
+        ):
+            self.assertNotIn(private, repr(result))
+
 
 if __name__ == "__main__":
     unittest.main()

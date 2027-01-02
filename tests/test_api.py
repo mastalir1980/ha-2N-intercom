@@ -3336,6 +3336,15 @@ class AccessControlApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(users, [{"uuid": "U-1", "name": "Bob"}])
         self.assertEqual(api.requests[0]["path"], "/api/dir/query")
 
+    async def test_get_directory_users_does_not_log_device_error_details(self) -> None:
+        api = self._make_api({
+            "success": False,
+            "error": {"code": 13, "description": "private name and UUID"},
+        })
+        with self.assertNoLogs(self.api_module._LOGGER, level="DEBUG"):
+            with self.assertRaises(self.api_module.TwoNAPIError):
+                await api.async_get_directory_users()
+
     # -- /api/accesspoint/grantaccess ----------------------------------
 
     async def test_grant_access_granted(self) -> None:

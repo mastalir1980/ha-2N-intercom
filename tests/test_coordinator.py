@@ -2233,6 +2233,8 @@ class LogListenerTests(unittest.IsolatedAsyncioTestCase):
         published = []
 
         def update_listeners():
+            if api.async_pull_log.await_count == 0:
+                raise AttributeError("private entity name")
             published.append(c._motion_detected)
             if len(published) < 3:
                 raise AttributeError("private entity name")
@@ -2249,7 +2251,9 @@ class LogListenerTests(unittest.IsolatedAsyncioTestCase):
         api.async_unsubscribe_log.assert_awaited_once_with(42)
         self.assertIsNone(c._log_subscription_id)
         self._assert_safe_warnings(
-            logs.records, "Unexpected 2N log state publication error (AttributeError)",
+            logs.records,
+            "Unexpected 2N log security state reset error (AttributeError)",
+            "Unexpected 2N log state publication error (AttributeError)",
         )
 
     async def test_unexpected_cycle_errors_retry_with_backoff_and_catch_up(self) -> None:

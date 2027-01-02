@@ -10,9 +10,11 @@ from _stubs import (
     BINARY_SENSOR_PATH,
     CONST_PATH,
     ENTITY_PATH,
+    EventBus,
     ensure_package,
     load_module,
 )
+from test_coordinator import load_coordinator_module
 
 
 def _install_homeassistant_stubs() -> None:
@@ -23,6 +25,8 @@ def _install_homeassistant_stubs() -> None:
     class BinarySensorDeviceClass:
         MOTION = "motion"
         TAMPER = "tamper"
+        SAFETY = "safety"
+        PROBLEM = "problem"
 
     class BinarySensorEntity:
         _attr_device_class = None
@@ -43,6 +47,7 @@ def _install_homeassistant_stubs() -> None:
 
     core = types.ModuleType("homeassistant.core")
     core.HomeAssistant = object
+    core.callback = lambda func: func
     sys.modules["homeassistant.core"] = core
 
     entity = types.ModuleType("homeassistant.helpers.entity")
@@ -90,6 +95,10 @@ class FakeConfigEntry:
         self.entry_id = entry_id
         self.data = data
         self.options = {}
+        self.unload_callbacks = []
+
+    def async_on_unload(self, callback) -> None:
+        self.unload_callbacks.append(callback)
 
 
 class FakeCoordinator:
@@ -109,6 +118,10 @@ class FakeCoordinator:
         self.motion_detection_available = False
         self.motion_detected = False
         self.last_motion_time = None
+        self.log_caps = None
+
+    def async_add_listener(self, listener):
+        return lambda: None
 
     def get_device_info(self, entry_id, name):
         return {"entry_id": entry_id, "name": name}
@@ -690,6 +703,7 @@ class IoInputSensorTests(unittest.IsolatedAsyncioTestCase):
         coordinator._io_caps = fixture.io_caps
         coordinator._io_status = fixture.io_status
         coordinator.get_device_info = fixture.get_device_info
+        coordinator.async_add_listener = fixture.async_add_listener
         sensors = await self._setup_sensors(coordinator)
         for port, kind, _ in ISSUE_13_IO_PORTS:
             if kind != "input":
@@ -709,6 +723,114 @@ class IoInputSensorTests(unittest.IsolatedAsyncioTestCase):
                     for other_uid, old_state in before.items():
                         if other_uid != uid:
                             self.assertIs(sensors[other_uid].is_on, old_state)
+
+
+class SecuritySensorTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.platform = load_binary_sensor_module()
+        cls.module = load_coordinator_module()
+
+    def _make(self, *, io_caps=None, io_status=None, log_caps=None):
+        hass = types.SimpleNamespace(bus=EventBus())
+        coordinator = self.module.TwoNIntercomCoordinator(hass, types.SimpleNamespace())
+        coordinator._io_caps = io_caps
+        coordinator._io_status = io_status
+        coordinator._log_caps = log_caps
+        listeners = []
+
+        def add_listener(listener):
+            listeners.append(listener)
+            return lambda: listeners.remove(listener)
+
+        coordinator.async_add_listener = add_listener
+        coordinator.async_update_listeners = lambda: [cb() for cb in list(listeners)]
+        return coordinator
+
+    async def _setup(self, coordinator, *, data=None, options=None):
+        entry = FakeConfigEntry("entry-1", data or {})
+        entry.options.update(options or {})
+        entry.runtime_data = types.SimpleNamespace(coordinator=coordinator)
+        added = {}
+
+        def add_entities(entities, update_before_add=False):
+            for entity in entities:
+                self.assertNotIn(entity._attr_unique_id, added)
+                added[entity._attr_unique_id] = entity
+
+        await self.platform.async_setup_entry(coordinator.hass, entry, add_entities)
+        return entry, added
+
+    async def test_event_driven_sensors_follow_in_out(self) -> None:
+        cases = {
+            "UnauthorizedDoorOpen": ("unauthorized_door_open", "safety", False),
+            "DoorOpenTooLong": ("door_open_too_long", "problem", False),
+            "TamperSwitchActivated": ("tamper", "tamper", True),
+        }
+        coordinator = self._make(
+            log_caps=frozenset(cases),
+            # An output with the same name is not a tamper input.
+            io_caps={"ports": [{"type": "output", "port": "tamper"}]},
+        )
+        _, added = await self._setup(coordinator)
+        self.assertEqual(len(added), 3)
+        for event, (suffix, device_class, enabled) in cases.items():
+            with self.subTest(event=event):
+                sensor = added[f"entry-1_{suffix}"]
+                self.assertEqual(sensor._attr_translation_key, suffix)
+                self.assertEqual(sensor._attr_device_class, device_class)
+                self.assertIs(sensor._attr_entity_registry_enabled_default, enabled)
+                self.assertIsNone(sensor.is_on)
+                for state, expected in (("in", True), ("out", False)):
+                    coordinator._process_log_event({"event": event, "params": {"state": state}})
+                    self.assertIs(sensor.is_on, expected)
+
+    async def test_physical_tamper_port_suppresses_fallback_even_without_status(self) -> None:
+        for port in ("tamper", "modul1.tamper"):
+            for status_known in (True, False):
+                with self.subTest(port=port, status_known=status_known):
+                    coordinator = self._make(
+                        log_caps=frozenset({"TamperSwitchActivated"}),
+                        io_caps={"ports": [{"type": "input", "port": port}]},
+                        io_status={"ports": [{"port": port, "state": 0}]} if status_known else None,
+                    )
+                    _, added = await self._setup(coordinator)
+                    self.assertNotIn("entry-1_tamper", added)
+                    if status_known:
+                        sensor = added[f"entry-1_io_{port}"]
+                        self.assertEqual(sensor._attr_device_class, "tamper")
+                        coordinator._process_log_event(
+                            {"event": "TamperSwitchActivated", "params": {"state": "in"}}
+                        )
+                        self.assertIs(sensor.is_on, False)
+                        coordinator._process_log_event(
+                            {"event": "InputChanged", "params": {"port": port, "state": 1}}
+                        )
+                        self.assertIs(sensor.is_on, True)
+                    else:
+                        self.assertEqual(added, {})
+
+    async def test_late_caps_discover_only_supported_sensors_with_doorbell_off(self) -> None:
+        coordinator = self._make(
+            io_status={"ports": [{"port": "input1", "state": 0}]},
+        )
+        coordinator._switch_caps = {"switches": [{"switch": 1}]}
+        coordinator._system_caps = {"motionDetection": "active,licensed"}
+        entry, added = await self._setup(
+            coordinator, data={"enable_doorbell": True}, options={"enable_doorbell": False}
+        )
+        self.assertEqual(added, {})
+        coordinator._log_caps = frozenset({"TamperSwitchActivated", "DoorOpenTooLong"})
+        coordinator.async_update_listeners()
+        self.assertEqual(set(added), {"entry-1_door_open_too_long"})
+        coordinator._io_caps = {"ports": [{"type": "input", "port": "input1"}]}
+        coordinator.async_update_listeners()
+        self.assertEqual(set(added), {"entry-1_door_open_too_long", "entry-1_tamper"})
+        for cleanup in entry.unload_callbacks:
+            cleanup()
+        coordinator._log_caps |= {"UnauthorizedDoorOpen"}
+        coordinator.async_update_listeners()
+        self.assertNotIn("entry-1_unauthorized_door_open", added)
 
 
 if __name__ == "__main__":
