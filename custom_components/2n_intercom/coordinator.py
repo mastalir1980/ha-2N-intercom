@@ -59,6 +59,9 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     EVENT_2N_INTERCOM,
+    SECURITY_BUS_EVENT_TYPES,
+    SECURITY_LOG_EVENTS,
+    SECURITY_STATE_LOG_EVENTS,
 )
 from .web import device_web_url
 
@@ -165,8 +168,7 @@ DIRECTORY_REFRESH_MIN_INTERVAL = 60
 ACCESS_SESSION_MEMORY = 16
 
 # Base subscription events, filtered against log caps when known.
-# Optional events (MotionDetected, access control, DirectoryChanged) are
-# added only when the device supports them.
+# Optional access and security events require explicit support in log caps.
 BASE_LOG_EVENTS = (
     "CallStateChanged",
     "CallSessionStateChanged",
@@ -338,11 +340,14 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
         self._system_caps: dict[str, str] = {}
         self._motion_detected = False
         self._last_motion_time: datetime | None = None
-        # Access control (log events + directory name cache)
         self._log_caps: frozenset[str] | None = None
         self._subscribed_log_events: tuple[str, ...] = ()
         self._log_resubscribe_requested = False
         self._ring_detection_unavailable_warned = False
+        self._security_states: dict[str, bool | None] = dict.fromkeys(
+            SECURITY_STATE_LOG_EVENTS
+        )
+        # Access control (log events + directory name cache)
         self._last_access_event: AccessEvent | None = None
         self._access_session_credentials: OrderedDict[
             tuple[int | None, str], str
@@ -725,14 +730,14 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
                 str(event) for event in caps if isinstance(event, str)
             )
         else:
-            _LOGGER.debug("Device did not report log caps; access events disabled")
+            _LOGGER.debug("Device did not report log caps")
 
     def _build_log_event_list(self) -> list[str]:
         """Return the events to subscribe to, limited to what the device supports.
 
         Non-empty log caps filter every event. Unknown or empty caps keep
-        the legacy base/motion list, without access-control, directory or
-        KeyPressed events. KeyPressed additionally requires ring_on_keypress.
+        the legacy base/motion list, without access-control, security, directory
+        or KeyPressed events. KeyPressed additionally requires ring_on_keypress.
         """
         log_events = list(BASE_LOG_EVENTS)
         if self.motion_detection_available:
@@ -750,7 +755,7 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
                 self._ring_detection_unavailable_warned = True
             log_events.extend(
                 event
-                for event in (*ACCESS_LOG_EVENTS, DIRECTORY_CHANGED_EVENT)
+                for event in (*ACCESS_LOG_EVENTS, DIRECTORY_CHANGED_EVENT, *SECURITY_LOG_EVENTS)
                 if event in self._log_caps
             )
             if self._ring_on_keypress and KEY_PRESSED_EVENT in self._log_caps:
@@ -956,6 +961,60 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
                 )
         return True
 
+    def _process_security_event(self, event_name: str, event: dict[str, Any]) -> bool:
+        """Publish a validated security event and update alarm state if applicable."""
+        params = event.get("params")
+        if not isinstance(params, dict):
+            _LOGGER.debug("Ignoring %s event with malformed params", event_name)
+            return False
+
+        data: dict[str, Any]
+        if event_name in self._security_states:
+            state = (self._optional_str(params, "state") or "").lower()
+            if state not in ("in", "out"):
+                _LOGGER.debug("Ignoring %s event with unknown state", event_name)
+                return False
+            self._security_states[event_name] = state == "in"
+            data = {"state": state}
+        elif event_name == "SilentAlarm":
+            try:
+                access_point = self._optional_int(params.get("ap"))
+            except ValueError:
+                access_point = None
+            session = params.get("session")
+            if (
+                access_point is None
+                or type(session) not in (int, str)
+                or not str(session).strip()
+                or any(
+                    params.get(key) is not None and not isinstance(params[key], str)
+                    for key in ("uuid", "name")
+                )
+            ):
+                _LOGGER.debug("Ignoring SilentAlarm event with malformed params")
+                return False
+            uuid = self._optional_str(params, "uuid")
+            user_uuid = uuid.lower() if uuid else None
+            data = {
+                "access_point": access_point,
+                "session": str(session).strip(),
+                "user_uuid": user_uuid,
+                "user_name": self._resolve_user_name(
+                    user_uuid, self._optional_str(params, "name")
+                ),
+            }
+        else:  # LoginBlocked
+            address = params.get("address")
+            if not isinstance(address, str) or not address.strip():
+                _LOGGER.debug("Ignoring LoginBlocked event with malformed address")
+                return False
+            data = {"source_address": address.strip()}
+
+        self._fire_bus_event(
+            SECURITY_BUS_EVENT_TYPES[event_name], self._event_timestamp(event), data
+        )
+        return event_name in self._security_states
+
     def _resolve_user_name(
         self, user_uuid: str | None, event_name: str | None
     ) -> str | None:
@@ -1001,7 +1060,7 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
         try:
             users = await fetcher()
         except Exception as err:  # pylint: disable=broad-except
-            _LOGGER.debug("Failed to refresh directory names: %s", err)
+            _LOGGER.debug("Failed to refresh directory names (%s)", type(err).__name__)
             return
 
         names: dict[str, str] = {}
@@ -1149,6 +1208,8 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
             return self._process_motion_event(event)
         if event_name in ACCESS_LOG_EVENTS:
             return self._process_access_event(event_name, event)
+        if event_name in SECURITY_LOG_EVENTS:
+            return self._process_security_event(event_name, event)
         if event_name == DIRECTORY_CHANGED_EVENT:
             return self._process_directory_changed_event()
         if event_name == KEY_PRESSED_EVENT:
@@ -1465,6 +1526,13 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
                 "Log subscription %s established; entering pull loop",
                 subscription_id,
             )
+            # There is no baseline API for these states; an end may have been missed.
+            self._security_states = dict.fromkeys(SECURITY_STATE_LOG_EVENTS)
+            if hasattr(self, "async_update_listeners"):
+                try:
+                    self.async_update_listeners()
+                except Exception as err:  # pylint: disable=broad-except
+                    self._warn_unexpected_log_error("security state reset", err)
             # Pick up relay configuration changes missed while disconnected.
             await self._refresh_secondary_cache(
                 "_switch_caps", "async_get_switch_caps", "switch caps",
@@ -2210,13 +2278,18 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
         """Return the events of the currently active log subscription."""
         return self._subscribed_log_events
 
+    def security_state(self, event: str) -> bool | None:
+        """Return the event-driven state, unknown until observed on this subscription."""
+        return self._security_states[event]
+
     @property
     def bus_event_types(self) -> list[str]:
         """Return the user-facing types supported by the current subscription."""
+        bus_types = ACCESS_BUS_EVENT_TYPES | SECURITY_BUS_EVENT_TYPES
         types = {
-            ACCESS_BUS_EVENT_TYPES[event]
+            bus_types[event]
             for event in self._subscribed_log_events
-            if event in ACCESS_BUS_EVENT_TYPES
+            if event in bus_types
         }
         if {"CallStateChanged", "CallSessionStateChanged", KEY_PRESSED_EVENT}.intersection(
             self._subscribed_log_events

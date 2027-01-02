@@ -10,13 +10,18 @@ from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
     BinarySensorEntity,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 try:
     from homeassistant.const import EntityCategory
 except ImportError:  # pragma: no cover — test stub compat
     from homeassistant.helpers.entity import EntityCategory  # type: ignore[no-redef,assignment,attr-defined]
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from .const import (
+    CONF_ENABLE_DOORBELL,
+    DEFAULT_ENABLE_DOORBELL,
+    SECURITY_BUS_EVENT_TYPES,
+)
 from .coordinator import TwoNIntercomCoordinator, TwoNIntercomRuntimeData
 from .entity import TwoNIntercomEntity, io_ports_of_type, is_io_port_on
 
@@ -29,6 +34,17 @@ if TYPE_CHECKING:
 PARALLEL_UPDATES = 0
 
 _LOGGER = logging.getLogger(__name__)
+
+_SECURITY_DEVICE_CLASSES = {
+    "TamperSwitchActivated": BinarySensorDeviceClass.TAMPER,
+    "UnauthorizedDoorOpen": BinarySensorDeviceClass.SAFETY,
+    "DoorOpenTooLong": BinarySensorDeviceClass.PROBLEM,
+}
+
+
+def _is_tamper_port(port: str) -> bool:
+    """Return whether an input name denotes a built-in or module tamper port."""
+    return port == "tamper" or port.endswith(".tamper")
 
 
 def _port_exists(
@@ -69,24 +85,83 @@ async def async_setup_entry(
     """Set up 2N Intercom binary sensor platform."""
     runtime: TwoNIntercomRuntimeData = config_entry.runtime_data
     coordinator: TwoNIntercomCoordinator = runtime.coordinator
-    entities: list[BinarySensorEntity] = []
+    if config_entry.options.get(
+        CONF_ENABLE_DOORBELL,
+        config_entry.data.get(CONF_ENABLE_DOORBELL, DEFAULT_ENABLE_DOORBELL),
+    ):
+        entities: list[BinarySensorEntity] = []
 
-    for port in io_ports_of_type(coordinator.io_caps, coordinator.io_status, "input"):
-        if port == "input1":
-            entities.append(TwoNIntercomInput1Sensor(coordinator, config_entry))
-        else:
-            entities.append(TwoNIntercomIoInputSensor(coordinator, config_entry, port))
+        for port in io_ports_of_type(coordinator.io_caps, coordinator.io_status, "input"):
+            if port == "input1":
+                entities.append(TwoNIntercomInput1Sensor(coordinator, config_entry))
+            else:
+                entities.append(TwoNIntercomIoInputSensor(coordinator, config_entry, port))
 
-    if _switch_exists(coordinator.switch_caps, 1):
-        entities.append(TwoNIntercomRelay1ActiveSensor(coordinator, config_entry))
+        if _switch_exists(coordinator.switch_caps, 1):
+            entities.append(TwoNIntercomRelay1ActiveSensor(coordinator, config_entry))
 
-    if coordinator.motion_detection_available:
-        entities.append(TwoNIntercomMotionSensor(coordinator, config_entry))
+        if coordinator.motion_detection_available:
+            entities.append(TwoNIntercomMotionSensor(coordinator, config_entry))
 
-    async_add_entities(
-        entities,
-        True,
-    )
+        async_add_entities(entities, True)
+
+    discovered: set[str] = set()
+
+    @callback  # type: ignore[misc]
+    def _async_discover_security_sensors() -> None:
+        caps = coordinator.log_caps
+        if not caps:
+            return
+        pending: list[BinarySensorEntity] = []
+        for event in _SECURITY_DEVICE_CLASSES:
+            if event in discovered or event not in caps:
+                continue
+            if event == "TamperSwitchActivated":
+                ports = coordinator.io_caps.get("ports")
+                if not isinstance(ports, list):
+                    continue
+                if any(
+                    isinstance(port, dict)
+                    and port.get("type") == "input"
+                    and isinstance(port.get("port"), str)
+                    and _is_tamper_port(port["port"])
+                    for port in ports
+                ):
+                    continue
+            pending.append(TwoNIntercomSecuritySensor(coordinator, config_entry, event))
+            discovered.add(event)
+        if pending:
+            async_add_entities(pending)
+
+    _async_discover_security_sensors()
+    if len(discovered) < len(_SECURITY_DEVICE_CLASSES):
+        config_entry.async_on_unload(
+            coordinator.async_add_listener(_async_discover_security_sensors)
+        )
+
+
+class TwoNIntercomSecuritySensor(TwoNIntercomEntity, BinarySensorEntity):  # type: ignore[misc]
+    """A security alarm with no state baseline outside the log subscription."""
+
+    def __init__(
+        self,
+        coordinator: TwoNIntercomCoordinator,
+        config_entry: TwoNIntercomConfigEntry,
+        event: str,
+    ) -> None:
+        """Initialize an event-driven alarm sensor."""
+        super().__init__(coordinator, config_entry)
+        self._event = event
+        self._attr_device_class = _SECURITY_DEVICE_CLASSES[event]
+        is_tamper = event == "TamperSwitchActivated"
+        self._attr_entity_registry_enabled_default = is_tamper
+        self._attr_translation_key = "tamper" if is_tamper else SECURITY_BUS_EVENT_TYPES[event]
+        self._attr_unique_id = f"{config_entry.entry_id}_{self._attr_translation_key}"
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return the last observed alarm state, or unknown after subscribing."""
+        return self.coordinator.security_state(self._event)
 
 
 class TwoNIntercomInput1Sensor(TwoNIntercomEntity, BinarySensorEntity):  # type: ignore[misc]
@@ -129,7 +204,7 @@ class TwoNIntercomIoInputSensor(TwoNIntercomEntity, BinarySensorEntity):  # type
         self._port = port
         self._attr_unique_id = f"{config_entry.entry_id}_io_{port}"
         self._attr_translation_placeholders = {"port": port}
-        if port == "tamper" or port.endswith(".tamper"):
+        if _is_tamper_port(port):
             self._attr_device_class = BinarySensorDeviceClass.TAMPER
             self._attr_translation_key = "io_tamper"
 

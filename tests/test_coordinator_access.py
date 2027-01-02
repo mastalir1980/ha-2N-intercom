@@ -218,7 +218,7 @@ class LogCapsSubscriptionTests(_CoordinatorTestCase):
             await self._run_listener_once(coordinator)
 
         expected = [event for event in BASE_EVENTS if event != "InputChanged"]
-        expected += ["ApiAccessRequested", "DirectoryChanged"]
+        expected += ["ApiAccessRequested", "DirectoryChanged", "LoginBlocked"]
         self.assertEqual(coordinator._build_log_event_list(), expected)
         self.assertEqual(api.subscriptions[0], expected)
         self.assertLessEqual(set(api.subscriptions[0]), set(IP_UNI_LOG_CAPS))

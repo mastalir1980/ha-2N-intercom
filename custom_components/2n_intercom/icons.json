@@ -34,6 +34,24 @@
           "on": "mdi:shield-alert"
         }
       },
+      "tamper": {
+        "default": "mdi:shield-check",
+        "state": {
+          "on": "mdi:shield-alert"
+        }
+      },
+      "unauthorized_door_open": {
+        "default": "mdi:door-closed-lock",
+        "state": {
+          "on": "mdi:door-open"
+        }
+      },
+      "door_open_too_long": {
+        "default": "mdi:door-closed",
+        "state": {
+          "on": "mdi:door-open"
+        }
+      },
       "relay_1_active": {
         "default": "mdi:electric-switch"
       }
@@ -72,6 +90,26 @@
               "access_blocked": "mdi:door-closed-lock",
               "access_limited": "mdi:timer-lock-outline",
               "api_access_requested": "mdi:api"
+            }
+          }
+        }
+      },
+      "silent_alarm": {
+        "default": "mdi:bell-off-outline",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "silent_alarm": "mdi:bell-off-outline"
+            }
+          }
+        }
+      },
+      "login_blocked": {
+        "default": "mdi:account-lock",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "login_blocked": "mdi:account-lock"
             }
           }
         }

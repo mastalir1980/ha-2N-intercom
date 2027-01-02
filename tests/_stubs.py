@@ -262,6 +262,7 @@ def install_event_stubs() -> types.ModuleType:
 
     class EventEntity:
         _attr_event_types: list[str] = []
+        _attr_entity_registry_enabled_default = True
         _last_event_triggered = None
         _last_event_type = None
         _last_event_extra_attributes = None

@@ -258,6 +258,34 @@ class TranslationConsistencyTests(unittest.TestCase):
         self.assertEqual(set(icons), expected)
         self.assertTrue(all(icon.startswith("mdi:") for icon in icons.values()))
 
+    def test_security_entity_translations_and_icons_match_supported_types(self) -> None:
+        const = load_module("custom_components.2n_intercom.const", INTEGRATION_DIR / "const.py")
+        event_types = {
+            const.SECURITY_BUS_EVENT_TYPES[event] for event in ("SilentAlarm", "LoginBlocked")
+        }
+        binary_sensors = {"tamper", "unauthorized_door_open", "door_open_too_long"}
+        icons = _load("icons.json")["entity"]
+        for lang, data in {"strings": self.strings, **self.languages}.items():
+            with self.subTest(lang=lang):
+                for key in binary_sensors:
+                    self.assertTrue(data["entity"]["binary_sensor"][key]["name"].strip())
+                for key in event_types:
+                    event = data["entity"]["event"][key]
+                    self.assertTrue(event["name"].strip())
+                    labels = event["state_attributes"]["event_type"]["state"]
+                    self.assertEqual(set(labels), {key})
+                    self.assertTrue(labels[key].strip())
+        for key in binary_sensors:
+            icon = icons["binary_sensor"][key]
+            self.assertTrue(icon["default"].startswith("mdi:"))
+            self.assertTrue(icon["state"]["on"].startswith("mdi:"))
+        for key in event_types:
+            icon = icons["event"][key]
+            self.assertTrue(icon["default"].startswith("mdi:"))
+            states = icon["state_attributes"]["event_type"]["state"]
+            self.assertEqual(set(states), {key})
+            self.assertTrue(states[key].startswith("mdi:"))
+
     def test_io_output_names_errors_and_icons(self) -> None:
         for lang, data in self.languages.items():
             with self.subTest(lang=lang):

@@ -1177,7 +1177,10 @@ class TwoNIntercomAPI:
 
     async def async_get_directory_users(self) -> list[dict[str, str]]:
         """Return directory users as ``[{"uuid", "name"}]``."""
-        return extract_directory_users(await self.async_get_directory())
+        # The coordinator logs lookup failures without device-provided details.
+        return extract_directory_users(
+            await self.async_get_directory(raise_on_device_error=True)
+        )
 
     async def async_grant_access(
         self, access_point: int, user: str

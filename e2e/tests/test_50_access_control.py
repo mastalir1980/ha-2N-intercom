@@ -26,7 +26,7 @@ ACCESS_EVENTS = {
     "AccessLimited",
     "ApiAccessRequested",
 }
-ACCESS_BUS_TYPES = {
+LOG_BUS_TYPES = {
     "CardEntered": "card_entered",
     "CodeEntered": "code_entered",
     "MobKeyEntered": "mobile_key_entered",
@@ -37,6 +37,11 @@ ACCESS_BUS_TYPES = {
     "AccessBlocked": "access_blocked",
     "AccessLimited": "access_limited",
     "ApiAccessRequested": "api_access_requested",
+    "TamperSwitchActivated": "tamper_switch",
+    "UnauthorizedDoorOpen": "unauthorized_door_open",
+    "DoorOpenTooLong": "door_open_too_long",
+    "SilentAlarm": "silent_alarm",
+    "LoginBlocked": "login_blocked",
 }
 
 
@@ -107,7 +112,7 @@ def test_event_bus_types_match_device_log_caps(ha, entry, twon):
     assert (entry.get("options") or {}).get("ring_on_keypress", False) is False
     device_log_caps = set(twon.log_caps())
     expected = {
-        bus_type for event, bus_type in ACCESS_BUS_TYPES.items() if event in device_log_caps
+        bus_type for event, bus_type in LOG_BUS_TYPES.items() if event in device_log_caps
     }
     if {"CallStateChanged", "CallSessionStateChanged"} & device_log_caps:
         expected.add("ring")

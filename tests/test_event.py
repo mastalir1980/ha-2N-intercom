@@ -9,7 +9,14 @@ import types
 import unittest
 from unittest.mock import AsyncMock, Mock, call, patch
 
-from _stubs import ENTITY_PATH, EVENT_PATH, EventBus, install_event_stubs, load_module
+from _stubs import (
+    ENTITY_PATH,
+    EVENT_PATH,
+    EventBus,
+    ensure_package,
+    install_event_stubs,
+    load_module,
+)
 from test_coordinator import (
     _UNDEFINED,
     _button_press_sequence,
@@ -22,6 +29,9 @@ def load_event_module():
     coordinator_module = load_coordinator_module()
     install_event_stubs()
     sys.modules["homeassistant.core"].callback = lambda func: func
+    ensure_package("homeassistant.helpers.entity").EntityCategory = types.SimpleNamespace(
+        DIAGNOSTIC="diagnostic"
+    )
     entity_platform = types.ModuleType("homeassistant.helpers.entity_platform")
     entity_platform.AddEntitiesCallback = object
     sys.modules["homeassistant.helpers.entity_platform"] = entity_platform
@@ -643,6 +653,75 @@ class AccessEventTests(_EventTestCase):
         original._trigger_event.assert_called_once()
         restarted._process_log_event(event)
         restored._trigger_event.assert_called_once()
+
+
+class SecurityEventTests(_EventTestCase):
+    async def test_supported_entities_discover_once_with_doorbell_off(self) -> None:
+        coordinator = self._coordinator()
+        coordinator.api.async_get_log_caps = AsyncMock(side_effect=[
+            [], ["CallStateChanged", "LoginBlocked"], ["LoginBlocked", "SilentAlarm"],
+        ])
+        coordinator.api.async_subscribe_log = AsyncMock(return_value=1)
+        await coordinator.async_initialize_static_caches()
+        entry = FakeConfigEntry(coordinator)
+        entry.options["enable_doorbell"] = False
+        added = []
+        await self.module.async_setup_entry(coordinator.hass, entry, added.extend)
+        self.assertEqual(added, [])
+
+        async def open_subscription():
+            await coordinator._async_open_log_subscription(catch_up=False)
+            coordinator.async_update_listeners()
+
+        await open_subscription()
+        login, = added
+        self.assertEqual(login._attr_unique_id, "entry-1_login_blocked")
+        self.assertEqual(login.event_types, ["login_blocked"])
+        self.assertEqual(login._attr_entity_category, self.module.EntityCategory.DIAGNOSTIC)
+        self.assertTrue(login._attr_entity_registry_enabled_default)
+        await open_subscription()
+        _, silent = added
+        self.assertEqual(silent._attr_unique_id, "entry-1_silent_alarm")
+        self.assertEqual(silent.event_types, ["silent_alarm"])
+        self.assertFalse(silent._attr_entity_registry_enabled_default)
+
+    async def test_events_publish_allowlisted_attributes_and_fire_without_entity(self) -> None:
+        coordinator = self._coordinator()
+        coordinator._log_caps = frozenset({"SilentAlarm", "LoginBlocked"})
+        entry = FakeConfigEntry(coordinator)
+        entry.data["enable_doorbell"] = False
+        added = []
+        await self.module.async_setup_entry(coordinator.hass, entry, added.extend)
+        silent, login = added
+        silent_alarm = {
+            "event": "SilentAlarm",
+            "params": {"ap": 0, "session": 1, "name": "Test User", "uuid": "test-uuid"},
+        }
+        login_blocked = {"event": "LoginBlocked", "params": {"address": "192.0.2.1"}}
+
+        # HA does not add a disabled entity to the state machine.
+        await login.async_added_to_hass()
+        coordinator._process_log_event(silent_alarm)
+        self.assertEqual(silent.state_writes, 0)
+        self.assertEqual(login.state_writes, 0)
+        self.assertEqual(coordinator.hass.bus.events[0][1]["type"], "silent_alarm")
+
+        await silent.async_added_to_hass()
+        coordinator._process_log_event(silent_alarm)
+        coordinator._process_log_event(login_blocked)
+        coordinator.async_update_listeners()
+        self.assertEqual(silent.state_writes, 1)
+        self.assertEqual(silent._last_event_extra_attributes, {
+            "access_point": 0, "user_name": "Test User",
+        })
+        self.assertEqual(login.state_writes, 1)
+        self.assertEqual(login._last_event_extra_attributes, {"source_address": "192.0.2.1"})
+
+        for cleanup in silent.remove_callbacks:
+            cleanup()
+        coordinator._process_log_event(silent_alarm)
+        self.assertEqual(silent.state_writes, 1)
+        self.assertEqual(len(coordinator.hass.bus.events), 4)
 
 
 if __name__ == "__main__":

@@ -33,7 +33,6 @@ from .const import (
     CONF_ALLOW_INSECURE,
     CONF_CALLED_ID,
     CONF_ENABLE_CAMERA,
-    CONF_ENABLE_DOORBELL,
     CONF_EVENT_PICTURE_RETENTION_DAYS,
     CONF_SAVE_EVENT_PICTURES,
     CONF_RING_ON_KEYPRESS,
@@ -49,7 +48,6 @@ from .const import (
     CONF_VERIFY_SSL,
     DEFAULT_ALLOW_INSECURE,
     DEFAULT_ENABLE_CAMERA,
-    DEFAULT_ENABLE_DOORBELL,
     DEFAULT_SAVE_EVENT_PICTURES,
     DEFAULT_RING_ON_KEYPRESS,
     DEFAULT_PROTOCOL,
@@ -107,9 +105,7 @@ def _get_platforms(
         # The snapshot images need the camera, so they follow it.
         platforms.append("image")
 
-    if _get_option(entry, CONF_ENABLE_DOORBELL, DEFAULT_ENABLE_DOORBELL):
-        platforms.append("binary_sensor")
-    platforms.append("event")
+    platforms.extend(("binary_sensor", "event"))
 
     # Switch platform is always loaded — it auto-detects enabled relays
     # from the device's switch/caps endpoint. Cover is only added when

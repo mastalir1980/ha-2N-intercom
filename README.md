@@ -47,7 +47,7 @@ Home Assistant custom integration for 2N IP Intercom systems with camera, doorbe
 - **`2n_intercom.grant_access`** service — opens an access point through the device's access control on behalf of a directory user (see [Services](#services))
 - **Access-control events** (card, PIN code, mobile key, fingerprint, authenticated/rejected user, access taken/blocked/limited, API access) are subscribed via the log channel — only those the device lists in `/api/log/caps`. The latest event (type, credential, access point, granted/denied, user name resolved from the directory) is kept by the coordinator and shown in diagnostics. Card numbers, PIN codes and mobile-key ids are never stored
 - **Access event entity** (`event.<intercom>_access`) — shows access events in the device history and can be selected in the automation editor, even with the doorbell disabled. It appears only when `/api/log/caps` lists at least one access event. See the [Access event automation](#access-event-entity)
-- **Automation event bus** — every accepted access event and every counted ring fires `2n_intercom_event`, with person attribution when known (see [Event bus](#event-bus-2n_intercom_event))
+- **Automation event bus** — every accepted access or security event and every counted ring fires `2n_intercom_event`, with person attribution when known (see [Event bus](#event-bus-2n_intercom_event))
 
 ### Door / Gate / Relay control
 - **Switch** entities for door relays (momentary)
@@ -526,7 +526,37 @@ sensor keeps its identity and name on upgrade.
 
 A port named `tamper` or ending in `.tamper` is exposed with the tamper device
 class and the name "Tamper {port}". Its state comes directly from that IO port;
-there is no separate tamper sensor driven by `TamperSwitchActivated` log events.
+it is never updated by tamper log events. Without a physical tamper input,
+the integration can add a [log-driven tamper sensor](#security-entities).
+
+### Security entities
+
+These entities are available even with the doorbell disabled. Each requires its
+event to be listed in `/api/log/caps`.
+
+| Entity | What it reports | Enabled by default |
+|---|---|---|
+| `binary_sensor.<intercom>_tamper` | Cover open. Only added when `/api/io/caps` confirms there is no tamper input. | Yes |
+| `binary_sensor.<intercom>_unauthorized_door_open` | The door was forced open. | No |
+| `binary_sensor.<intercom>_door_open_too_long` | The door remained open past the configured limit. | No |
+| `event.<intercom>_silent_alarm` | Duress alarm, with `access_point` and `user_name` attributes. | No |
+| `event.<intercom>_login_blocked` | Diagnostic event for a web login block, with the `source_address` attribute. | Yes |
+
+Both door sensors need a door contact wired to an input and configured on the
+intercom. The device may advertise the events even without a contact, so enable
+the sensors in Home Assistant only after configuring one. The silent alarm
+entity is disabled by default so it does not appear on a shared dashboard or
+wall tablet unless you enable it.
+
+The log-driven binary sensors start as `unknown` and reset to `unknown` on every
+new log subscription: the device has no current-state API for these alarms, and
+the integration could have missed an alarm ending. The next accepted event,
+including an event from catch-up, sets the sensor (`in` = on, `out` = off).
+
+All five events still fire on `2n_intercom_event` regardless of whether their
+entities are enabled. See [the bus payloads and recorder settings](#event-bus-2n_intercom_event).
+To keep user names and source addresses out of entity history as well, exclude
+the silent alarm and login blocked entities in `recorder.exclude.entities`.
 
 ### Direct IO output switches
 
@@ -655,6 +685,11 @@ not fire this event; security events are not included.
 | `access_blocked` | `AccessBlocked` |
 | `access_limited` | `AccessLimited` |
 | `api_access_requested` | `ApiAccessRequested` |
+| `tamper_switch` | `TamperSwitchActivated` |
+| `unauthorized_door_open` | `UnauthorizedDoorOpen` |
+| `door_open_too_long` | `DoorOpenTooLong` |
+| `silent_alarm` | `SilentAlarm` |
+| `login_blocked` | `LoginBlocked` |
 
 All access payloads have the same keys; an unknown value is `null`. Ring payloads
 have the four common keys plus only the known doorbell event attributes.
@@ -664,7 +699,7 @@ have the four common keys plus only the known doorbell event attributes.
 | `device_id` | All | HA device registry id; `null` before the shared intercom device is registered |
 | `config_entry_id` | All | Integration entry id; use it to distinguish intercoms |
 | `type` | All | One of the types above |
-| `timestamp` | All | ISO 8601 UTC; access events use device `utcTime` (current UTC if invalid/missing), rings use detection time |
+| `timestamp` | All | ISO 8601 UTC; access and security events use device `utcTime` (current UTC if invalid/missing), rings use detection time |
 | `credential_type` | Access | `card`, `code`, `mobile_key`, `fingerprint`, `api`, or `null` |
 | `access_point` | Access | Integer access point, or `null` |
 | `direction` | Access | Device direction, normalized to lowercase, or `null` |
@@ -685,10 +720,15 @@ refresh fills in a missing name. Match on the stable `user_uuid`, or use
 `user_authenticated`, which always carries the name on the documented device
 event. `AccessTaken` does not gain user attribution from an earlier session event.
 
+Security payloads add `state` (`in` / `out`) for the three binary alarms.
+`silent_alarm` adds `access_point`, `session`, `user_uuid` and `user_name`
+(from the event or the directory cache, if known). `login_blocked` adds
+`source_address`.
+
 PINs (`code`), card numbers (`uid`), mobile-key ids (`authid`), `reader` and other
-raw parameters are never included. User names and UUIDs are not written to
-integration log lines. **Privacy:** HA's recorder stores these bus events,
-including user names and UUIDs, unless excluded. To avoid that history, add
+raw parameters are never included. User names, UUIDs and source addresses are
+not written to integration log lines. **Privacy:** HA's recorder stores these bus events,
+including user names, UUIDs and source addresses, unless excluded. To avoid that history, add
 `2n_intercom_event` to `recorder.exclude.event_types`; live automation triggers
 still work. Diagnostics expose only the event name, supported types derived from
 the active subscription, and integer counts per fired type since setup.
@@ -859,7 +899,7 @@ The integration negotiates Basic vs Digest per request — see the **Authenticat
 | `/api/system/restart` | Restart button (GET; requires System - Control) |
 | `/api/call/status` | Baseline call state (safety-net poll) |
 | `/api/call/answer`, `/api/call/hangup` | Service backends |
-| `/api/log/caps` | Which log events the device supports (access-control subscription) |
+| `/api/log/caps` | Which log events the device supports, including access-control and security events |
 | `/api/log/subscribe`, `/api/log/pull`, `/api/log/unsubscribe` | Push-driven event stream |
 | `/api/dir/query` | Ringing-account peers, grant-access users, user names for access events |
 | `/api/accesspoint/grantaccess` | `grant_access` service backend |
@@ -879,7 +919,7 @@ are called. Firmware installation is performed by the user in the device web UI.
 
 The integration uses two data channels:
 
-- **Event subscriptions (primary)** — `/api/log/subscribe` + `/api/log/pull` long-poll loop. Subscribes to `CallStateChanged`, `CallSessionStateChanged`, `SwitchStateChanged`, `InputChanged`, `OutputChanged`, `RegistrationStateChanged`, `ConfigurationChanged`, `CapabilitiesChanged`, `DeviceState`, (when available) `MotionDetected`, and the access-control events plus `DirectoryChanged` that the device lists in `/api/log/caps`. State changes arrive within ~1 second. After a failed pull, the listener resubscribes and requests up to 30 seconds of recent events, skipping duplicates. It forces a full baseline refresh after each reconnect
+- **Event subscriptions (primary)** — `/api/log/subscribe` + `/api/log/pull` long-poll loop. Subscribes to `CallStateChanged`, `CallSessionStateChanged`, `SwitchStateChanged`, `InputChanged`, `OutputChanged`, `RegistrationStateChanged`, `ConfigurationChanged`, `CapabilitiesChanged`, `DeviceState`, (when available) `MotionDetected`, and the access-control and security events plus `DirectoryChanged` that the device lists in `/api/log/caps`. State changes arrive within ~1 second. After a failed pull, the listener resubscribes and requests up to 30 seconds of recent events, skipping duplicates. It forces a full baseline refresh after each reconnect
   - An unexpected error processing an event skips that event; an error publishing state does not interrupt the next pull. Unexpected errors elsewhere in the subscription cycle trigger a retry.
 - **Backup polling (safety net)** — the coordinator polls status endpoints (`switch/status`, `io/status`, `phone/status`, `call/status`, `system/info`) at the configured interval (default 60 seconds). This picks up state changes missed during subscription gaps, including installed firmware changes. Polling does not reconstruct events such as rings
 - **Static caps** — `switch/caps`, `io/caps`, and camera transport info are fetched once at setup and cached. Switch caps are also refreshed on `ConfigurationChanged` / `CapabilitiesChanged` events and after each successful log (re)subscription. Polling refreshes switch caps only when uncached or at least 10 minutes after the last successful fetch, regardless of the scan interval; failed refreshes retain the cache and can retry on subsequent polls
@@ -982,8 +1022,8 @@ custom_components/2n_intercom/
 ├── entity.py                # Shared TwoNIntercomEntity base
 ├── camera.py                # MjpegCamera-based camera platform
 ├── image.py                 # Last-ring snapshot image
-├── binary_sensor.py         # Input + relay-active + motion sensors
-├── event.py                 # Doorbell and access events + HomeKit camera auto-linking
+├── binary_sensor.py         # Input, relay-active, motion and security sensors
+├── event.py                 # Doorbell, access and security event entities
 ├── sensor.py                # SIP registration + call state diagnostic sensors
 ├── button.py                # Optional intercom restart button
 ├── update.py                # Informational firmware update entity + six-hour timer

@@ -42,7 +42,7 @@ unchanged.
 | `/api/io/ctrl` | GET | `async_io_control` | `port`, `action=on\|off`; latching output control, requires I/O control privilege and bypasses logical-switch timing |
 | `/api/camera/caps` | GET | `async_get_camera_caps` | rozlišení JPEG, zdroje (internal/external); zároveň detekce kamery: chyba `code 1` nebo úspěch bez rozlišení a zdrojů = zařízení nemá kameru (žádná entita `camera`/`image`, žádné nastavení kamery ve flow). Timeout, HTTP chyba nebo jiný 2N kód = neznámo, nic se nemění |
 | `/api/camera/snapshot` | GET | `async_get_snapshot` / MJPEG | `source`, `width`, `height`, (`fps` for MJPEG); snapshot sizes map to supported JPEG resolutions from `camera/caps` |
-| `/api/log/caps` | GET | `async_get_log_caps` | `events` = supported events; used for access entity discovery and to filter every subscribed event when non-empty |
+| `/api/log/caps` | GET | `async_get_log_caps` | `events` = supported events; used for access and security entity discovery and to filter every subscribed event when non-empty |
 | `/api/log/subscribe` | GET | `async_subscribe_log` | `filter` = event list; optional `include=-t` = last `t` seconds, then live events; returns `id` |
 | `/api/log/pull` | GET | `async_pull_log` | `id`, `timeout` (long-poll, server blokuje) |
 | `/api/log/unsubscribe` | GET | `async_unsubscribe_log` | `id` |
@@ -76,7 +76,9 @@ The built-in `input1` retains unique ID `{entry_id}_input1` and translation
 key `input_1`. Other inputs use `{entry_id}_io_<port>` with the port name
 verbatim. Ports named `tamper` or ending in `.tamper` are the tamper sensors:
 their device class is `tamper` and their state comes from `/api/io/status`.
-No additional tamper entity is created from `TamperSwitchActivated` events.
+When `/api/io/caps` confirms there is no tamper input, `TamperSwitchActivated`
+can drive the fallback `{entry_id}_tamper` sensor. If IO caps are unknown, no
+fallback is created. The log event never changes a physical port sensor.
 
 ### Odběr událostí (`/api/log/subscribe`)
 
@@ -91,6 +93,8 @@ ConfigurationChanged, CapabilitiesChanged, DeviceState
 [, CardEntered, CodeEntered, MobKeyEntered, FingerEntered,
    UserAuthenticated, UserRejected, AccessTaken, AccessBlocked,
    AccessLimited, ApiAccessRequested, DirectoryChanged]
+[, TamperSwitchActivated, UnauthorizedDoorOpen, DoorOpenTooLong,
+   SilentAlarm, LoginBlocked]
                      # jen ty, které zařízení uvádí v /api/log/caps
 ```
 
@@ -98,7 +102,7 @@ The coordinator reads `log/caps` at setup, before forwarding the platforms,
 and refreshes it on (re)subscribe and after `ConfigurationChanged` or
 `CapabilitiesChanged`. A capability change can trigger a new subscription.
 If a read fails, the last known caps are kept; when caps are still unknown,
-the legacy base/motion subscription continues without access events.
+the legacy base/motion subscription continues without access or security events.
 
 The device rejects the whole filter with code 12 if any event is unsupported, so every event (including base and motion events) is checked against non-empty `/api/log/caps`; unknown or empty caps retain the legacy base/motion list.
 
@@ -141,6 +145,11 @@ Mapování událost → akce koordinátoru:
 | `AccessBlocked` (`state=in/out`) | `last_access_event` (`in` = denied) | `access_blocked` |
 | `AccessLimited` (`state=in/out`) | `last_access_event` (`in` = denied) | `access_limited` |
 | `ApiAccessRequested` | `last_access_event` (credential `api`, výsledek grant_access) | `api_access_requested` |
+| `TamperSwitchActivated` (`state=in/out`) | Cover open/closed; fallback tamper sensor if there is no physical tamper input | `tamper_switch` |
+| `UnauthorizedDoorOpen` (`state=in/out`) | Start/end of a forced-open alarm | `unauthorized_door_open` |
+| `DoorOpenTooLong` (`state=in/out`) | Start/end of a door-open timeout alarm | `door_open_too_long` |
+| `SilentAlarm` (`ap`, `session`, `name`, `uuid`) | Duress alarm event | `silent_alarm` |
+| `LoginBlocked` (`address`) | Web login block event | `login_blocked` |
 | `DirectoryChanged` | zahodí cache jmen z `dir/query` | None |
 | První započítané zazvonění | snímek `camera/snapshot` → entita `image.*_last_ring` (jen se zapnutou kamerou) | No additional event |
 | Granted card, code, mobile key, fingerprint or API access (`valid`) | `camera/snapshot` → `image.*_last_access` when the camera is enabled; also saved as `access-granted` if saving is on and the storage window allows it | No additional event |
@@ -155,6 +164,16 @@ logged. The device provides `name` on `UserAuthenticated` / `UserRejected`;
 other access events use the directory cache. Later name back-fill never fires
 again. Diagnostics `event_bus` exposes only the channel, subscribed types and
 counts. See the README event bus examples and recorder privacy note.
+
+The API manual lists no required privilege for the five security events. The
+door events need a wired door contact configured on the intercom. The log-driven
+binary sensors are `unknown` until an event arrives and again on each new
+subscription, before any catch-up events. All five events fire on the bus even
+when their entities are disabled. They include the four common keys above plus
+`state`, `access_point`/`session`/`user_uuid`/`user_name`, or `source_address`,
+as applicable. Security diagnostics include only supported types and counts,
+not payloads. Names, UUIDs and source addresses are not logged by the integration,
+but can be stored by Home Assistant's recorder.
 
 `event.<intercom>_access` is created when caps advertise at least one access
 event, including after a successful retry without reloading the integration.

@@ -238,6 +238,15 @@
       "io_tamper": {
         "name": "Sabotage {port}"
       },
+      "tamper": {
+        "name": "Sabotage"
+      },
+      "unauthorized_door_open": {
+        "name": "Unbefugte Türöffnung"
+      },
+      "door_open_too_long": {
+        "name": "Tür zu lange offen"
+      },
       "relay_1_active": {
         "name": "Relais 1 aktiv"
       }
@@ -271,6 +280,26 @@
               "access_blocked": "Zutritt gesperrt",
               "access_limited": "Zutritt eingeschränkt",
               "api_access_requested": "Zutritt per API angefordert"
+            }
+          }
+        }
+      },
+      "silent_alarm": {
+        "name": "Stiller Alarm",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "silent_alarm": "Stiller Alarm"
+            }
+          }
+        }
+      },
+      "login_blocked": {
+        "name": "Anmeldung gesperrt",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "login_blocked": "Anmeldung gesperrt"
             }
           }
         }
