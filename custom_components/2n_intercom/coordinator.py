@@ -158,6 +158,7 @@ LOG_CATCH_UP_MARGIN = 5
 LOG_CATCH_UP_MAX = 30
 LOG_EVENT_MEMORY = 500
 LOG_STALL_WARNING_DELAY = 60
+LOG_ERROR_WARNING_INTERVAL = 60
 # Minimum seconds between dir/query refreshes triggered by unknown user uuids
 DIRECTORY_REFRESH_MIN_INTERVAL = 60
 # How many access sessions remember the credential type of their *Entered event
@@ -329,6 +330,7 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
         self._log_pull_reference: float | None = None
         self._log_retry_delay: int | None = None
         self._log_stall_warned = False
+        self._log_error_last_warning: dict[tuple[str, str], float] = {}
         self.log_resubscriptions = 0
         self.last_log_failure_kind: LogPullFailureKind | Literal["auth"] | None = None
         self._seen_log_events: OrderedDict[tuple[int | str, int, str], None] = OrderedDict()
@@ -1340,6 +1342,15 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
             self._log_stall_warned = True
             _LOGGER.warning("2N log channel has had no successful pulls for 60 seconds")
 
+    def _warn_unexpected_log_error(self, stage: str, err: Exception) -> None:
+        error_type = type(err).__name__
+        key = (stage, error_type)
+        now = time.monotonic()
+        last = self._log_error_last_warning.get(key)
+        if last is None or now - last >= LOG_ERROR_WARNING_INTERVAL:
+            self._log_error_last_warning[key] = now
+            _LOGGER.warning("Unexpected 2N log %s error (%s)", stage, error_type)
+
     async def _async_run_log_subscription(self, subscription_id: int) -> None:
         """Drain events for an established subscription until it errors out."""
         while not self._log_listener_stopped:
@@ -1363,15 +1374,21 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
 
             updated = False
             for event in events:
-                if not isinstance(event, dict) or self._is_replayed_log_event(event):
+                if not isinstance(event, dict):
                     continue
                 try:
-                    updated = self._process_log_event(event) or updated
+                    if not self._is_replayed_log_event(event):
+                        updated = self._process_log_event(event) or updated
                 except (TypeError, ValueError, OverflowError):
                     _LOGGER.debug("Skipping malformed 2N log event")
+                except Exception as err:  # pylint: disable=broad-except
+                    self._warn_unexpected_log_error("event processing", err)
 
             if updated:
-                self._publish_event_state()
+                try:
+                    self._publish_event_state()
+                except Exception as err:  # pylint: disable=broad-except
+                    self._warn_unexpected_log_error("state publication", err)
 
             # Some 2N firmware returns from log/pull immediately even when
             # timeout=1 is requested. Without a real delay on empty pulls,
@@ -1408,79 +1425,87 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
         finally:
             watchdog.cancel()
 
-    async def _async_retry_log_subscriptions(self) -> None:
-        had_subscription = False
-        while not self._log_listener_stopped:
-            subscription_id: int | None = None
-            retrying = self._log_retry_delay is not None
-            try:
-                previous_caps = self._log_caps
-                await self._async_refresh_log_caps()
-                if (
-                    self._log_caps != previous_caps
-                    and hasattr(self, "async_update_listeners")
-                ):
-                    self.async_update_listeners()
-                log_events = self._build_log_event_list()
-                self._log_resubscribe_requested = False
-                reference = self._log_pull_reference
-                if retrying and had_subscription and reference is not None:
-                    include_seconds = min(
-                        LOG_CATCH_UP_MAX,
-                        math.ceil(time.monotonic() - reference) + LOG_CATCH_UP_MARGIN,
+    async def _async_open_log_subscription(self, *, catch_up: bool) -> int | None:
+        try:
+            previous_caps = self._log_caps
+            await self._async_refresh_log_caps()
+            if self._log_caps != previous_caps and hasattr(self, "async_update_listeners"):
+                self.async_update_listeners()
+            log_events = self._build_log_event_list()
+            self._log_resubscribe_requested = False
+            reference = self._log_pull_reference
+            if catch_up and reference is not None:
+                include_seconds = min(
+                    LOG_CATCH_UP_MAX,
+                    math.ceil(time.monotonic() - reference) + LOG_CATCH_UP_MARGIN,
+                )
+                try:
+                    subscription_id = await self.api.async_subscribe_log(
+                        log_events, include_seconds=include_seconds,
                     )
-                    try:
-                        subscription_id = await self.api.async_subscribe_log(
-                            log_events, include_seconds=include_seconds,
-                        )
-                    except TwoNLogIncludeRejectedError:
-                        _LOGGER.debug("2N rejected log catch-up; subscribing without history")
-                        subscription_id = await self.api.async_subscribe_log(log_events)
-                else:
+                except TwoNLogIncludeRejectedError:
+                    _LOGGER.debug("2N rejected log catch-up; subscribing without history")
                     subscription_id = await self.api.async_subscribe_log(log_events)
-                if subscription_id is not None:
-                    self._subscribed_log_events = tuple(log_events)
-            except TwoNAuthenticationError:
-                self.last_log_failure_kind = "auth"
-                _LOGGER.debug("2N log subscribe failed (auth)")
+            else:
+                subscription_id = await self.api.async_subscribe_log(log_events)
+        except TwoNAuthenticationError:
+            self.last_log_failure_kind = "auth"
+            _LOGGER.debug("2N log subscribe failed (auth)")
+            return None
+        if subscription_id is not None:
+            self._subscribed_log_events = tuple(log_events)
+        return subscription_id
 
-            if subscription_id is None:
-                delay = self._log_retry_delay or LOG_LISTENER_INITIAL_BACKOFF
-                await self._async_wait_for_log_retry(delay)
-                continue
-
-            if retrying and had_subscription:
-                self.log_resubscriptions += 1
-            had_subscription = True
+    async def _async_consume_log_subscription(self, subscription_id: int) -> bool:
+        """Run and close an open subscription; return whether to retry."""
+        self._log_subscription_id = subscription_id
+        pull_failed = False
+        try:
             _LOGGER.debug(
                 "Log subscription %s established; entering pull loop",
                 subscription_id,
             )
-            self._log_subscription_id = subscription_id
-            pull_failed = False
+            # Pick up relay configuration changes missed while disconnected.
+            await self._refresh_secondary_cache(
+                "_switch_caps", "async_get_switch_caps", "switch caps",
+            )
+            # Re-establish baseline state after (re)connection.
+            _LOGGER.debug("Subscription established; forcing baseline refresh")
+            self.hass.async_create_task(self.async_request_refresh())
             try:
-                # Pick up relay configuration changes missed while disconnected.
-                await self._refresh_secondary_cache(
-                    "_switch_caps", "async_get_switch_caps", "switch caps",
+                await self._async_run_log_subscription(subscription_id)
+            except (TwoNAuthenticationError, TwoNLogPullError) as err:
+                pull_failed = True
+                self.last_log_failure_kind = (
+                    err.kind if isinstance(err, TwoNLogPullError) else "auth"
                 )
-                # Re-establish baseline state after (re)connection
-                _LOGGER.debug("Subscription established; forcing baseline refresh")
-                self.hass.async_create_task(self.async_request_refresh())
-                try:
-                    await self._async_run_log_subscription(subscription_id)
-                except (TwoNAuthenticationError, TwoNLogPullError) as err:
-                    pull_failed = True
-                    self.last_log_failure_kind = (
-                        err.kind if isinstance(err, TwoNLogPullError) else "auth"
-                    )
-                    _LOGGER.debug("2N log pull failed (%s)", self.last_log_failure_kind)
-            finally:
-                await self._async_close_log_subscription(subscription_id)
+                _LOGGER.debug("2N log pull failed (%s)", self.last_log_failure_kind)
+        finally:
+            closed = await self._async_close_log_subscription(subscription_id)
+        return pull_failed or not closed
 
-            if pull_failed:
-                # Retry the first failed pull immediately; subscriptions that
-                # open but cannot pull must not reset exponential backoff.
-                await self._async_wait_for_log_retry(self._log_retry_delay or 0)
+    async def _async_retry_log_subscriptions(self) -> None:
+        had_subscription = False
+        while not self._log_listener_stopped:
+            subscription_id: int | None = None
+            catch_up = self._log_retry_delay is not None and had_subscription
+            try:
+                subscription_id = await self._async_open_log_subscription(
+                    catch_up=catch_up,
+                )
+                if subscription_id is not None:
+                    if catch_up:
+                        self.log_resubscriptions += 1
+                    had_subscription = True
+                    if not await self._async_consume_log_subscription(subscription_id):
+                        continue
+            except Exception as err:  # pylint: disable=broad-except
+                self._warn_unexpected_log_error("subscription cycle", err)
+
+            # Retry the first failure of an open subscription immediately, but
+            # wait when subscribe itself fails. Only a pull resets the backoff.
+            initial_delay = LOG_LISTENER_INITIAL_BACKOFF if subscription_id is None else 0
+            await self._async_wait_for_log_retry(self._log_retry_delay or initial_delay)
 
     async def _async_wait_for_log_retry(self, delay: int) -> None:
         self._log_retry_delay = min(
@@ -1492,14 +1517,20 @@ class TwoNIntercomCoordinator(DataUpdateCoordinator[TwoNIntercomData]):  # type:
         if delay and not self._log_listener_stopped:
             await asyncio.sleep(delay)
 
-    async def _async_close_log_subscription(self, subscription_id: int) -> None:
-        # Best effort: this channel may already be gone. If cancelled during
-        # teardown, leave the id for async_stop_log_listener to finish closing.
+    async def _async_close_log_subscription(self, subscription_id: int) -> bool:
+        """Close best effort, returning False on an unexpected error."""
+        # If cancelled here, leave the id for async_stop_log_listener.
+        closed = True
         try:
             await self.api.async_unsubscribe_log(subscription_id)
         except (TwoNAuthenticationError, RuntimeError):
             _LOGGER.debug("2N log unsubscribe failed")
+        except Exception as err:  # pylint: disable=broad-except
+            # Do not replace a pending cancellation with an unsubscribe error.
+            self._warn_unexpected_log_error("unsubscribe", err)
+            closed = False
         self._log_subscription_id = None
+        return closed
 
     async def async_start_log_listener(self) -> None:
         """Start the background log-listener task if it is not already running.

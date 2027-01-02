@@ -195,9 +195,14 @@ Background task `_async_log_listener_loop`:
    calls `async_update_listeners()` so entities update. Diagnostics `event_bus`
    reports the active subscription's bus types and counts since setup, without
    user data; bus firing does not depend on the doorbell entity being enabled.
+   An unexpected event-processing error skips only that event. A state
+   publication error also leaves the subscription open for the next pull.
 5. On a failed pull, resubscribe immediately and request up to 30 seconds of
    history, skipping events already processed. Repeated failures use
    exponential backoff (5 to 60 seconds), reset by a successful pull.
+   Unexpected subscription-cycle errors use the same retry path. Unexpected
+   errors are logged at warning level with only the failing stage and exception
+   type, at most once per minute per stage and type.
    `DeviceState=startup` (reboot) → naplánuje full refresh.
 
 ### 3. Polling (záchranná síť)

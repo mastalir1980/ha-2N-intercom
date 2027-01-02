@@ -309,6 +309,7 @@ repeated rejected resolutions and 640x480 retries for arbitrary dashboard sizes.
 ### Doorbell event not firing
 - Ring detection is exclusively event-driven via `/api/log/subscribe` — there is no polling fallback. On reconnect, the listener requests up to 30 seconds of history if the device supports it. Repeated failures are retried with exponential backoff
 - Check the integration log for a warning after a minute without a successful pull, followed by an info message when the channel recovers
+- Unexpected log listener errors are reported without event details. A warning about event processing or state publication does not mean the listener has stopped.
 
 ### No relay entities appear
 
