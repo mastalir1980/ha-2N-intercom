@@ -26,6 +26,7 @@ from .const import (
 )
 from .coordinator import TwoNIntercomCoordinator, TwoNIntercomRuntimeData
 from .entity import TwoNIntercomEntity
+from .relay_options import get_hidden_relays
 
 if TYPE_CHECKING:
     from .coordinator import TwoNIntercomConfigEntry
@@ -49,11 +50,15 @@ async def async_setup_entry(
     relays = config_entry.options.get(
         CONF_RELAYS, config_entry.data.get(CONF_RELAYS, [])
     )
+    hidden_relays = get_hidden_relays(config_entry)
     
     # Create cover entities for gate-type relays
     covers = []
     for relay_config in relays:
-        if relay_config.get(CONF_RELAY_DEVICE_TYPE) == DEVICE_TYPE_GATE:
+        if (
+            relay_config.get(CONF_RELAY_DEVICE_TYPE) == DEVICE_TYPE_GATE
+            and relay_config.get(CONF_RELAY_NUMBER) not in hidden_relays
+        ):
             covers.append(
                 TwoNIntercomCover(coordinator, config_entry, relay_config)
             )

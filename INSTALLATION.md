@@ -85,7 +85,7 @@ After setup you should see:
 - Direct I/O output switches for physical outputs (disabled by default; see the safety warning below)
 - `update.<name>_firmware` — installed/latest firmware and release notes, only when the device reports `firmwarePackage` (firmware 3.x)
 
-Relay entities appear only for relays enabled in the **intercom settings**; the integration cannot enable them, so if none appear, enable them there and reload the integration (see [No relay entities appear](#no-relay-entities-appear)).
+Relays must be enabled in the **intercom settings** and selected under **Configure → Relays in Home Assistant** to appear (see [No relay entities appear](#no-relay-entities-appear)).
 
 ### 6. HomeKit (optional)
 
@@ -119,7 +119,16 @@ Both the setup wizard and **Configure** only move forward. Intermediate steps sh
 ### Device options
 
 Open **Configure** to choose device features, then camera settings (when enabled)
-and one step per detected relay. New Device-step options in v1.5.0:
+and one step per selected relay. In the **Device** step, **Relays in Home
+Assistant** lists detected logical relays by number and saved name. All are
+included by default, and newly enabled relays on the intercom appear
+automatically. Deselecting a relay removes its switch or cover entity, so
+automations, dashboards, and doorbell blueprint actions that use that entity
+stop working for the relay. The relay still works on the intercom for cards,
+codes, and calls; this setting does not change the intercom, physical IO
+switches, or the relay-active diagnostic sensor.
+
+Other Device-step options introduced in v1.5.0:
 
 | Option | Default | Purpose |
 |---|---|---|
@@ -153,8 +162,9 @@ matches `1234567890`. **All calls** matches all intercom-started rings, not call
 into the intercom from My2N, Control4 or a SIP phone. The same filter applies
 when a button call connects without first reporting a ringing state.
 
-Saved relay names, door/gate types and pulse durations survive an options save
-even when no relays are detected; only the relays shown in the flow are updated.
+Saved relay names, door/gate types and pulse durations are reused when you
+select a relay again. If no relays are detected or the integration is not
+loaded, the selector is not shown and existing exclusions are preserved.
 See the [full options table](README.md#options-flow-parameters) for camera,
 polling and per-relay settings.
 
@@ -313,7 +323,7 @@ repeated rejected resolutions and 640x480 retries for arbitrary dashboard sizes.
 
 ### No relay entities appear
 
-Only relays enabled in the **intercom settings** are reported by `/api/switch/caps` and get entities in Home Assistant. Enable the relay (switch) in the intercom settings using the intercom's web interface, then reload the integration from **Settings → Devices & Services → 2N Intercom → ⋮ → Reload**. The integration cannot enable relays itself.
+Only relays enabled in the **intercom settings** are reported by `/api/switch/caps`. Enable the relay (switch) in the intercom's web interface and reload the integration from **Settings → Devices & Services → 2N Intercom → ⋮ → Reload** if needed. Also make sure the relay is selected in **Configure → Relays in Home Assistant**. The integration cannot enable relays on the device.
 
 ### Relay not actuating
 - Verify the relay number matches the physical hardware (1-4)

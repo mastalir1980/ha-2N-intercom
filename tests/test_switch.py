@@ -261,6 +261,34 @@ class SwitchAutoDetectionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(len(added), 0)
 
+    async def test_excluded_relays_never_get_switches_and_new_visible_relay_appears(self) -> None:
+        for initially_enabled in (False, True):
+            with self.subTest(initially_enabled=initially_enabled):
+                caps = {"switches": [
+                    {"switch": 1, "enabled": initially_enabled},
+                    {"switch": 2, "enabled": True},
+                    {"switch": 3, "enabled": True},
+                    {"switch": 4, "enabled": False},
+                    {"switch": 5, "enabled": initially_enabled},
+                ]}
+                coordinator = FakeCoordinator(switch_caps=caps)
+                entry = FakeConfigEntry("entry-1", {"name": "Intercom"}, options={
+                    "hidden_relays": [1, 5, True, "2", 3.0, None, {}, [], -4],
+                    "relays": [{"relay_number": 5, "relay_device_type": "gate"}],
+                })
+                entry.runtime_data = types.SimpleNamespace(coordinator=coordinator)
+                added = []
+                await self.switch_module.async_setup_entry(
+                    None, entry, lambda entities, _: added.extend(entities),
+                )
+                self.assertEqual([entity._relay_number for entity in added], [2, 3])
+
+                for cap in caps["switches"]:
+                    cap["enabled"] = True
+                coordinator.fire_update()
+                self.assertEqual([entity._relay_number for entity in added], [2, 3, 4])
+                self.assertEqual(coordinator.trigger_calls, [])
+
     async def test_user_override_name_and_pulse(self) -> None:
         coordinator = FakeCoordinator(switch_caps=DEVICE_CAPS_ONE_ENABLED)
         entry = FakeConfigEntry("entry-1", {"name": "Intercom"}, options={

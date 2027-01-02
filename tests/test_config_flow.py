@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from copy import deepcopy
+from enum import StrEnum
 import json
 import logging
 from pathlib import Path
@@ -82,6 +83,11 @@ def _install_voluptuous_stub() -> None:
     voluptuous.Optional = Optional
     voluptuous.In = In
     sys.modules["voluptuous"] = voluptuous
+
+
+class ConfigEntryState(StrEnum):
+    LOADED = "loaded"
+    SETUP_ERROR = "setup_error"
 
 
 def _install_homeassistant_stubs() -> None:
@@ -173,6 +179,7 @@ def _install_homeassistant_stubs() -> None:
     config_entries.OptionsFlow = OptionsFlow
     config_entries.OptionsFlowWithReload = OptionsFlowWithReload
     config_entries.ConfigEntry = object
+    config_entries.ConfigEntryState = ConfigEntryState
     config_entries.ConfigFlowResult = dict
     sys.modules["homeassistant.config_entries"] = config_entries
 
@@ -184,11 +191,14 @@ def _install_homeassistant_stubs() -> None:
             self.config = config
 
     class SelectSelectorConfig:
-        def __init__(self, *, options, mode, custom_value=False, translation_key=None):
+        def __init__(
+            self, *, options, mode, custom_value=False, translation_key=None, multiple=False
+        ):
             self.options = options
             self.mode = mode
             self.custom_value = custom_value
             self.translation_key = translation_key
+            self.multiple = multiple
 
     class SelectSelectorMode:
         DROPDOWN = "dropdown"
@@ -361,7 +371,7 @@ class FakeConfigEntry:
         self.domain = domain
         self.title = data.get("name", "Front door")
         self.unique_id = None
-        self.state = state
+        self.state = ConfigEntryState(state)
         self.runtime_data = None
 
 
@@ -2438,6 +2448,112 @@ class OptionsFlowTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual(entry.options, {"relays": saved_relays})
 
+    async def test_device_relay_choices_list_enabled_relays_with_saved_names(self) -> None:
+        for options, expected_default in (({}, ["1", "2"]), ({"hidden_relays": [2, 4]}, ["1"])):
+            with self.subTest(options=options):
+                entry = FakeConfigEntry("entry-1", {"host": "example.invalid"}, options={
+                    **options, "relays": [{"relay_number": 2, "relay_name": "Garage"}],
+                })
+                entry.runtime_data = _make_runtime([
+                    {"switch": 1, "enabled": True},
+                    {"switch": 2, "enabled": True},
+                    {"switch": 3, "enabled": False},
+                ])
+                flow = self._make_options_flow(entry)
+                form = await flow.async_step_init()
+                marker = _form_field_marker(form, "relays_in_ha")
+                selector = form["data_schema"].schema[marker]
+                self.assertIs(selector.config.multiple, True)
+                self.assertEqual(selector.config.options, [
+                    {"value": "1", "label": "Relay 1"},
+                    {"value": "2", "label": "2: Garage"},
+                ])
+                self.assertEqual(marker.default, expected_default)
+
+    async def test_device_keeps_hidden_relays_when_selection_field_is_absent(self) -> None:
+        for state, enabled in (("loaded", False), ("setup_error", True)):
+            with self.subTest(state=state):
+                entry = FakeConfigEntry("entry-1", {"host": "example.invalid"}, state=state,
+                                        options={"hidden_relays": [1, 2], "enable_camera": False})
+                entry.runtime_data = _make_runtime([{"switch": 1, "enabled": enabled}])
+                flow = self._make_options_flow(entry)
+                form = await flow.async_step_init()
+                self.assertNotIn("relays_in_ha", {key.key for key in form["data_schema"].schema})
+                self.assertIs(form["last_step"], True)
+                result = await flow.async_step_device({"enable_camera": False})
+                self.assertEqual(result["type"], "create_entry")
+                self.assertEqual(result["data"]["hidden_relays"], [1, 2])
+
+    async def test_only_selected_relays_get_steps_and_undetected_exclusions_stay(self) -> None:
+        entry = FakeConfigEntry("entry-1", {"host": "example.invalid"}, options={
+            "hidden_relays": [2, 4],
+            "relays": [{
+                "relay_number": 3, "relay_name": "Side Door",
+                "relay_device_type": "door", "relay_pulse_duration": 2500,
+            }],
+        })
+        entry.runtime_data = _make_runtime([
+            {"switch": number, "enabled": True} for number in (1, 2, 3)
+        ])
+        flow = self._make_options_flow(entry)
+        await flow.async_step_init()
+        # Relay 5 was not offered; do not accidentally exclude it on submit.
+        entry.runtime_data.coordinator.switch_caps["switches"].append(
+            {"switch": 5, "enabled": True}
+        )
+        form = await flow.async_step_device({"enable_camera": False, "relays_in_ha": ["2"]})
+        self.assertEqual(form["step_id"], "relay")
+        self.assertEqual(_form_default(form, "relay_number"), 2)
+        self.assertIs(form["last_step"], True)
+        new_override = {
+            "relay_number": 2, "relay_name": "Garage",
+            "relay_device_type": "gate", "relay_pulse_duration": 15000,
+        }
+        result = await flow.async_step_relay(dict(new_override))
+        self.assertEqual(result["type"], "create_entry")
+        self.assertEqual(result["data"]["hidden_relays"], [1, 3, 4])
+        self.assertNotIn("relays_in_ha", result["data"])
+        self.assertEqual(result["data"]["relays"], [*entry.options["relays"], new_override])
+
+    async def test_hide_all_and_reselect_preserves_relay_override(self) -> None:
+        gate = {
+            "relay_number": 1, "relay_name": "Garage",
+            "relay_device_type": "gate", "relay_pulse_duration": 15000,
+        }
+        for enable_camera in (False, True):
+            with self.subTest(enable_camera=enable_camera):
+                entry = FakeConfigEntry("entry-1", {"host": "example.invalid"}, options={
+                    "relays": [gate], "enable_camera": enable_camera,
+                })
+                entry.runtime_data = _make_runtime([{"switch": 1, "enabled": True}])
+                flow = self._make_options_flow(entry)
+                result = await flow.async_step_device({
+                    "enable_camera": enable_camera, "relays_in_ha": [],
+                })
+                if enable_camera:
+                    self.assertEqual(result["step_id"], "camera")
+                    self.assertIs(result["last_step"], True)
+                    result = await flow.async_step_camera({})
+                self.assertEqual(result["type"], "create_entry")
+                self.assertEqual(result["data"]["hidden_relays"], [1])
+                self.assertEqual(result["data"]["relays"], [gate])
+                self.assertNotIn("relays_in_ha", result["data"])
+
+                entry.options = result["data"]
+                flow = self._make_options_flow(entry)
+                form = await flow.async_step_init()
+                self.assertIs(form["last_step"], not enable_camera)
+                self.assertEqual(_form_default(form, "relays_in_ha"), [])
+                form = await flow.async_step_device({
+                    "enable_camera": False, "relays_in_ha": ["1"],
+                })
+                self.assertEqual(form["step_id"], "relay")
+                for key, value in gate.items():
+                    self.assertEqual(_form_default(form, key), value)
+                result = await flow.async_step_relay(dict(gate))
+                self.assertEqual(result["data"]["hidden_relays"], [])
+                self.assertEqual(result["data"]["relays"], [gate])
+
     async def test_saved_gate_remains_cover_after_empty_caps_options_and_reload(self) -> None:
         from test_cover import load_cover_module
         from test_switch import (
@@ -2462,6 +2578,7 @@ class OptionsFlowTests(unittest.IsolatedAsyncioTestCase):
             },
             options={"relays": [gate]},
         )
+        entry.state = ConfigEntryState.LOADED
         entry.runtime_data = types.SimpleNamespace(coordinator=FakeCoordinator())
         hass = FakeHass([entry])
         flow = self._make_options_flow(entry, hass)
@@ -2806,7 +2923,7 @@ class OptionsFlowTests(unittest.IsolatedAsyncioTestCase):
         flow = self._make_options_flow(entry)
         flow._data = {"enable_camera": False}
         flow._relay_inputs = {}
-        flow._detected_relays = [
+        flow._selected_relays = [
             {"switch": 1, "enabled": True, "switchOnDuration": 5},
         ]
 
@@ -2831,7 +2948,7 @@ class OptionsFlowTests(unittest.IsolatedAsyncioTestCase):
         flow = self._make_options_flow(entry)
         flow._data = {}
         flow._relay_inputs = {}
-        flow._detected_relays = [
+        flow._selected_relays = [
             {"switch": 1, "enabled": True, "switchOnDuration": 5},
         ]
         result = await flow.async_step_relay(None, relay_index=0)
@@ -2846,7 +2963,7 @@ class OptionsFlowTests(unittest.IsolatedAsyncioTestCase):
         flow = self._make_options_flow(entry)
         flow._data = {"enable_camera": False}
         flow._relay_inputs = {}
-        flow._detected_relays = [
+        flow._selected_relays = [
             {"switch": 1, "enabled": True, "switchOnDuration": 5},
             {"switch": 2, "enabled": True, "switchOnDuration": 15},
         ]
@@ -3021,12 +3138,12 @@ class OptionsFlowNavigationTests(unittest.IsolatedAsyncioTestCase):
     async def test_camera_step_last_step_depends_on_relays(self) -> None:
         entry = self._make_entry()
         flow = self._make_options_flow(entry)
-        flow._detected_relays = []
+        flow._selected_relays = []
         result = await flow.async_step_camera(None)
         self.assertIs(result["last_step"], True)
 
         flow = self._make_options_flow(entry)
-        flow._detected_relays = [
+        flow._selected_relays = [
             {"switch": 1, "enabled": True, "switchOnDuration": 5}
         ]
         result = await flow.async_step_camera(None)
@@ -3035,7 +3152,7 @@ class OptionsFlowNavigationTests(unittest.IsolatedAsyncioTestCase):
     async def test_relay_step_last_step_matrix(self) -> None:
         entry = self._make_entry()
         flow = self._make_options_flow(entry)
-        flow._detected_relays = [
+        flow._selected_relays = [
             {"switch": 1, "enabled": True, "switchOnDuration": 5},
             {"switch": 2, "enabled": True, "switchOnDuration": 15},
         ]
@@ -3045,7 +3162,7 @@ class OptionsFlowNavigationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(second["last_step"], True)
 
         flow = self._make_options_flow(entry)
-        flow._detected_relays = [
+        flow._selected_relays = [
             {"switch": 1, "enabled": True, "switchOnDuration": 5}
         ]
         only = await flow.async_step_relay(None, relay_index=0)

@@ -48,6 +48,7 @@ from .const import (
     CONF_RING_ON_KEYPRESS,
     CONF_FIRMWARE_CHANNEL,
     CONF_GRANT_ACCESS_USER,
+    CONF_HIDDEN_RELAYS,
     CONF_LIVE_VIEW_MODE,
     CONF_MAC,
     CONF_MJPEG_FPS,
@@ -97,6 +98,7 @@ from .const import (
 )
 from .coordinator import TwoNIntercomRuntimeData
 from .event_pictures import is_writable, resolve_media_root
+from .relay_options import get_hidden_relays
 
 _LOGGER = logging.getLogger(__name__)
 _DISCOVERY_WARNED_HOSTS = f"{DOMAIN}_discovery_warned_hosts"
@@ -878,6 +880,9 @@ class TwoNIntercomConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type:
         return TwoNIntercomOptionsFlow(config_entry)
 
 
+_RELAYS_IN_HA = "relays_in_ha"
+
+
 class TwoNIntercomOptionsFlow(config_entries.OptionsFlowWithReload):  # type: ignore[misc]
     """Handle options flow for 2N Intercom.
 
@@ -902,7 +907,8 @@ class TwoNIntercomOptionsFlow(config_entries.OptionsFlowWithReload):  # type: ig
         # relay number.
         self._relay_inputs: dict[int, dict[str, Any]] = {}
         self._relay_index = 0
-        self._detected_relays: list[dict[str, Any]] = []
+        self._detected_relays: list[dict[str, Any]] | None = None
+        self._selected_relays: list[dict[str, Any]] = []
 
     def _current_option(self, key: str, default: Any = None) -> Any:
         """Return current value for a behavioral option.
@@ -924,28 +930,28 @@ class TwoNIntercomOptionsFlow(config_entries.OptionsFlowWithReload):  # type: ig
             return self._data[key]
         return self._current_option(key, default)
 
-    def _refresh_detected_relays(self) -> None:
-        """Refresh auto-detected relays from the running coordinator.
+    def _detect_relays(self) -> list[dict[str, Any]]:
+        """Read enabled relays from the running coordinator.
 
         Reads ``switch_caps`` already fetched by the coordinator — no I/O.
         Empty when the entry isn't loaded or the device exposes no
         enabled switches.
         """
+        if self.config_entry.state is not config_entries.ConfigEntryState.LOADED:
+            return []
         runtime: TwoNIntercomRuntimeData | None = getattr(
             self.config_entry, "runtime_data", None
         )
-        if runtime is not None:
-            caps = runtime.coordinator.switch_caps
-            switches = caps.get("switches") or []
-            self._detected_relays = [
-                s
-                for s in switches
-                if isinstance(s, dict)
-                and s.get("enabled")
-                and isinstance(s.get("switch"), int)
-            ]
-        else:
-            self._detected_relays = []
+        if runtime is None:
+            return []
+        return [
+            cap
+            for cap in runtime.coordinator.switch_caps.get("switches") or []
+            if isinstance(cap, dict)
+            and cap.get("enabled")
+            and type(cap.get("switch")) is int
+            and cap["switch"] > 0
+        ]
 
     def _camera_present(self) -> bool | None:
         """Return the running coordinator's camera detection (no I/O).
@@ -973,9 +979,26 @@ class TwoNIntercomOptionsFlow(config_entries.OptionsFlowWithReload):  # type: ig
         """Handle device configuration step in options."""
         errors: dict[str, str] = {}
 
-        # Relay detection drives both the follow-up steps and the
-        # best-effort Next/Submit label below.
-        self._refresh_detected_relays()
+        # Use the relays offered on the Device form, not any new relays the
+        # coordinator discovers while the form is open.
+        if self._detected_relays is None:
+            self._detected_relays = self._detect_relays()
+        detected_relays = self._detected_relays
+        hidden_relays = get_hidden_relays(self.config_entry)
+        if user_input is not None:
+            selection = user_input.pop(_RELAYS_IN_HA, None)
+            if detected_relays and selection is not None:
+                selected_numbers = {int(value) for value in selection}
+                detected_numbers = {cap["switch"] for cap in detected_relays}
+                hidden_relays = (hidden_relays - detected_numbers) | (
+                    detected_numbers - selected_numbers
+                )
+                self._data[CONF_HIDDEN_RELAYS] = sorted(hidden_relays)
+            elif CONF_HIDDEN_RELAYS in self.config_entry.options:
+                self._data[CONF_HIDDEN_RELAYS] = sorted(hidden_relays)
+        self._selected_relays = [
+            cap for cap in detected_relays if cap["switch"] not in hidden_relays
+        ]
         camera_present = self._camera_present()
 
         # Connection data for the API call to fetch peers lives in entry.data.
@@ -1101,6 +1124,27 @@ class TwoNIntercomOptionsFlow(config_entries.OptionsFlowWithReload):  # type: ig
                 )
             ] = cv.boolean
 
+        relay_fields: dict[Any, Any] = {}
+        if detected_relays:
+            relay_options: list[SelectOptionDict] = []
+            for cap in detected_relays:
+                number = cap["switch"]
+                name = self._get_existing_relay_override(number).get(CONF_RELAY_NAME)
+                label = f"{number}: {name}" if name else f"Relay {number}"
+                relay_options.append(SelectOptionDict(value=str(number), label=label))
+            relay_fields[
+                vol.Required(
+                    _RELAYS_IN_HA,
+                    default=[str(cap["switch"]) for cap in self._selected_relays],
+                )
+            ] = selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=relay_options,
+                    multiple=True,
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                )
+            )
+
         data_schema = vol.Schema(
             {
                 vol.Required(
@@ -1146,17 +1190,17 @@ class TwoNIntercomOptionsFlow(config_entries.OptionsFlowWithReload):  # type: ig
                     CONF_GRANT_ACCESS_USER,
                     description={"suggested_value": current_grant_user},
                 ): grant_user_field,
+                **relay_fields,
             }
         )
 
         # Best-effort Next/Submit label: whether another step follows depends
-        # on the camera toggle on this very form, which the label cannot
-        # react to live. We label from the *current* (session or saved)
-        # camera setting plus detected relays.
+        # on the camera toggle and relay selection on this very form,
+        # which the label cannot react to live.
         has_followup = (
             camera_present is not False
             and bool(self._session_option(CONF_ENABLE_CAMERA, DEFAULT_ENABLE_CAMERA))
-        ) or bool(self._detected_relays)
+        ) or bool(self._selected_relays)
 
         return self.async_show_form(
             step_id="device",
@@ -1361,8 +1405,7 @@ class TwoNIntercomOptionsFlow(config_entries.OptionsFlowWithReload):  # type: ig
             step_id="camera",
             data_schema=data_schema,
             errors=errors,
-            # Relay steps follow when relays were detected.
-            last_step=not self._detected_relays,
+            last_step=not self._selected_relays,
         )
 
     def _get_existing_relay_override(self, relay_number: int) -> dict[str, Any]:
@@ -1375,11 +1418,9 @@ class TwoNIntercomOptionsFlow(config_entries.OptionsFlowWithReload):  # type: ig
     async def _async_after_camera_step(self) -> ConfigFlowResult:
         """Continue after the (optional) camera step.
 
-        Relays were already detected by the device step; offer per-relay
-        overrides (name, device type, pulse duration). If no relays are
-        detected or the entry isn't loaded, relay configuration is skipped.
+        Offer per-relay overrides only for relays selected on the Device step.
         """
-        if not self._detected_relays:
+        if not self._selected_relays:
             self._data[CONF_RELAYS] = list(self._current_option(CONF_RELAYS, []) or [])
             return await self._async_create_entry()
 
@@ -1407,10 +1448,10 @@ class TwoNIntercomOptionsFlow(config_entries.OptionsFlowWithReload):  # type: ig
 
         if user_input is not None:
             index = self._relay_index
-            cap = self._detected_relays[index]
+            cap = self._selected_relays[index]
             self._relay_inputs[cap["switch"]] = user_input
 
-            if index + 1 < len(self._detected_relays):
+            if index + 1 < len(self._selected_relays):
                 return await self.async_step_relay(relay_index=index + 1)
 
             # Keep saved overrides for relays not shown in this flow.
@@ -1425,7 +1466,7 @@ class TwoNIntercomOptionsFlow(config_entries.OptionsFlowWithReload):  # type: ig
             return await self._async_create_entry()
 
         index = self._relay_index
-        cap = self._detected_relays[index]
+        cap = self._selected_relays[index]
         relay_number = cap["switch"]
         # Pre-fill from this session's input first, then saved options.
         existing = self._relay_inputs.get(relay_number) or (
@@ -1470,7 +1511,7 @@ class TwoNIntercomOptionsFlow(config_entries.OptionsFlowWithReload):  # type: ig
             data_schema=data_schema,
             errors=errors,
             description_placeholders={"relay_number": str(relay_number)},
-            last_step=index == len(self._detected_relays) - 1,
+            last_step=index == len(self._selected_relays) - 1,
         )
 
     async def _async_create_entry(self) -> ConfigFlowResult:

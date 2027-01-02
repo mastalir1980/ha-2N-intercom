@@ -82,6 +82,35 @@ class TranslationConsistencyTests(unittest.TestCase):
             with self.subTest(lang=lang):
                 self.assertEqual(_keys(data), expected)
 
+    def test_relay_selection_help_explains_the_effect_of_removing_entities(self) -> None:
+        texts = {
+            "strings": ("Relays in Home Assistant", "keeps working on the intercom",
+                        "automations, dashboards, and the doorbell blueprint stop working"),
+            "en": ("Relays in Home Assistant", "keeps working on the intercom",
+                   "automations, dashboards, and the doorbell blueprint stop working"),
+            "de": ("Relais in Home Assistant", "Gegensprechanlage weiterhin",
+                   "Automatisierungen, Dashboards und die Türklingel-Blaupause funktionieren für dieses Relais nicht mehr"),
+            "cs": ("Relé v Home Assistantu", "Relé na interkomu dál funguje",
+                   "Automatizace, nástěnky a šablona automatizace pro zvonek přestanou toto relé ovládat"),
+        }
+        for lang, data in {"strings": self.strings, **self.languages}.items():
+            with self.subTest(lang=lang):
+                label, device_effect, ha_effect = texts[lang]
+                step = data["options"]["step"]["device"]
+                self.assertEqual(step["data"]["relays_in_ha"], label)
+                help_text = step["data_description"]["relays_in_ha"]
+                self.assertIn(device_effect, help_text)
+                self.assertIn(ha_effect, help_text)
+
+    def test_relay_selection_is_documented(self) -> None:
+        for filename in ("README.md", "INSTALLATION.md"):
+            with self.subTest(filename=filename):
+                text = " ".join((REPO_ROOT / filename).read_text(encoding="utf-8").split())
+                self.assertIn("**Relays in Home Assistant**", text)
+                self.assertIn("one per selected relay" if filename == "README.md"
+                              else "one step per selected relay", text)
+                self.assertIn("removes its switch or cover entity", text)
+
     def test_restart_button_name_errors_icon_and_docs(self) -> None:
         for lang, data in {"strings": self.strings, **self.languages}.items():
             with self.subTest(lang=lang):

@@ -98,12 +98,13 @@
       },
       "device": {
         "title": "Možnosti 2N Intercom - Zařízení",
-        "description": "Upravte funkce zařízení. Relé jsou automaticky detekována ze zařízení — názvy a typy lze upravit v dalším kroku. IP adresu, port a API přihlašovací údaje zde neměníte — použijte ⋮ > Znovu nakonfigurovat na kartě integrace.",
+        "description": "Upravte funkce zařízení. Zvolte, která detekovaná relé se mají zobrazit v Home Assistantu, a poté je nastavte. IP adresu, port a API přihlašovací údaje zde neměníte — použijte ⋮ > Znovu nakonfigurovat na kartě integrace.",
         "data": {
           "name": "Název",
           "enable_camera": "Povolit kameru",
           "enable_doorbell": "Povolit zvonek",
           "ring_on_keypress": "Zvonit při stisku tlačítka",
+          "relays_in_ha": "Relé v Home Assistantu",
           "scan_interval": "Záložní interval dotazování (sekundy)",
           "firmware_channel": "Kanál firmwaru",
           "called_id": "Volaný účet (peer)",
@@ -113,6 +114,7 @@
           "name": "Zobrazený název v Home Assistant",
           "enable_camera": "Vytvoří entitu kamery",
           "enable_doorbell": "Vytvoří entitu zvonku",
+          "relays_in_ha": "Zrušením výběru relé odeberete jeho entitu z Home Assistantu. Relé na interkomu dál funguje. Automatizace, nástěnky a šablona automatizace pro zvonek přestanou toto relé ovládat, pokud používají jeho entitu.",
           "ring_on_keypress": "Zvonit i při stisku tlačítka volby, po kterém nenásleduje hovor (KeyPressed). Klávesnice nikdy nezvoní a filtr volaného účtu se na stisk tlačítka nevztahuje.",
           "scan_interval": "Záložní interval dotazování (2-600 s). Události přinášejí aktualizace v reálném čase; dotazování slouží jen jako záchranná síť. Výchozích 60 s vyhovuje většině instalací.",
           "firmware_channel": "Kontrola veřejného aktualizačního serveru 2N každých šest hodin. Nastavení AutoUpdate v zařízení se nemění; aktualizace se instalují ve webovém rozhraní interkomu.",

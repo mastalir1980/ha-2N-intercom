@@ -53,7 +53,7 @@ Home Assistant custom integration for 2N IP Intercom systems with camera, doorbe
 - **Switch** entities for door relays (momentary)
 - **Cover** entities for gate relays (garage-door style)
 - Relays auto-discovered from `/api/switch/caps` — configurable pulse duration and per-relay name via options flow
-- Only relays enabled in the **intercom settings** are reported by the device and get entities. If no relay entity appears, enable the relay (switch) in the intercom settings first, then reload the integration. The integration cannot enable relays itself.
+- The device only reports relays enabled in the **intercom settings**. If a relay entity is missing, check that the relay is enabled on the intercom and selected under **Configure → Relays in Home Assistant**. The integration cannot enable relays on the device.
 - Relay/input states are read from the device (`switch/status`, `io/status`), not optimistic
 - HomeKit accessory mapping per relay type
 
@@ -332,19 +332,22 @@ After initial setup, open the integration's **Options** (Settings → Devices & 
 
 The options flow has three kinds of steps:
 
-1. **Device** — name, feature toggles, backup polling interval, firmware channel, ringing account, default grant-access user
+1. **Device** — name, feature toggles, relay selection, backup polling interval, firmware channel, ringing account, default grant-access user
 2. **Camera** *(only when camera is enabled and the device has a camera)* — live view mode, RTSP credentials, MJPEG resolution/fps, camera source, event picture saving and retention
-3. **Relay** *(one per auto-detected relay)* — name, device type (door/gate), pulse duration
+3. **Relay** *(one per selected relay)* — name, device type (door/gate), pulse duration
 
 Intermediate steps show **Next**; the last step shows **Submit**. The flow only moves forward: to change values from an earlier step, close the dialog and start again. Values entered in this session — camera settings and each relay's override — stay in the draft and are saved only when you submit the last step. Closing the dialog discards the draft.
 
-Saved relay names, door/gate types, and pulse durations are preserved for relays not shown in the flow, including when no relays can be detected or the integration is not loaded. Only relays shown in the relay steps have their overrides updated.
+**Relays in Home Assistant** lists the detected logical relays by number and saved name. Deselecting a relay removes its switch or cover entity from Home Assistant. Any automations, dashboards, or doorbell blueprint actions that use the removed entity stop working for that relay. Nothing changes on the intercom: the relay still works for cards, codes, and calls. Physical IO switches and the relay-active diagnostic sensor are unaffected.
+
+Saved relay names, door/gate types, and pulse durations are preserved for relays not shown in the flow and are reused when a relay is selected again. Only exclusions are saved (`hidden_relays`), so newly enabled relays appear automatically. If no relays are detected or the entry is not loaded, the field is not shown and existing exclusions are preserved.
 
 | Step | Parameter | Type | Default | Description |
 |---|---|---|---|---|
 | Device | `name` | string | *(from setup)* | Display name |
 | Device | `enable_camera` | bool | `true` | Toggle camera and last-ring image entities |
 | Device | `enable_doorbell` | bool | `true` | Toggle doorbell event entity |
+| Device | **Relays in Home Assistant** | multi-select | All detected relays | Choose which logical relays get a switch or cover entity |
 | Device | `ring_on_keypress` | bool | `false` | Also ring on a call-button press that starts no call (`KeyPressed`). See below |
 | Device | `scan_interval` | 2-600 (s) | 60 | Backup polling interval. Events deliver real-time updates; polling only runs as a safety net |
 | Device | `firmware_channel` | `active_track` \| `lts` \| `beta` | `active_track` | Firmware availability channel; maps to the public update server's `newest` / `lts` / `early` tracks. Does not change device AutoUpdate settings |

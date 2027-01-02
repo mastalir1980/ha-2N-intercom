@@ -169,21 +169,23 @@ def _relay_entities(registry, entry_id, platform="switch"):
     return out
 
 
-def test_relay_switch_and_cover_entities_match_device_caps(registry, entry, twon):
-    device_relays = {c["switch"] for c in twon.switch_caps() if c.get("enabled")}
-    relays = (entry.get("options") or {}).get(
-        "relays", (entry.get("data") or {}).get("relays", []),
-    )
+def test_relay_switch_and_cover_entities_match_device_caps(ha, registry, entry, twon):
+    entry_id = entry["entry_id"]
+    saved_entry = ha.get_json(f"/api/diagnostics/config_entry/{entry_id}")["data"]["entry"]
+    options = saved_entry["options"]
+    enabled = {cap["switch"] for cap in twon.switch_caps() if cap.get("enabled")}
+    visible = enabled - set(options.get("hidden_relays", []))
+    relays = options.get("relays", saved_entry["data"].get("relays", []))
     gate_relays = {
         relay["relay_number"] for relay in relays
         if relay.get("relay_device_type") == "gate"
     }
     for platform in ("switch", "cover"):
         expected = (
-            device_relays & gate_relays
-            if platform == "cover" else device_relays - gate_relays
+            visible & gate_relays
+            if platform == "cover" else visible - gate_relays
         )
-        entities = _relay_entities(registry, entry["entry_id"], platform)
+        entities = _relay_entities(registry, entry_id, platform)
         assert set(entities) == expected, (
             f"HA {platform} relays {sorted(entities)} != device {sorted(expected)}"
         )

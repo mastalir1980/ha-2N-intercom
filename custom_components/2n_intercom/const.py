@@ -45,6 +45,7 @@ EVENT_PICTURE_CLEANUP_INTERVAL = timedelta(hours=24)
 EVENT_PICTURE_FOLDER = DOMAIN
 
 # Relay configuration keys
+CONF_HIDDEN_RELAYS = "hidden_relays"
 CONF_RELAY_NAME = "relay_name"
 CONF_RELAY_NUMBER = "relay_number"
 CONF_RELAY_DEVICE_TYPE = "relay_device_type"

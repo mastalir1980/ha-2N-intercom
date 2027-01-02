@@ -98,12 +98,13 @@
       },
       "device": {
         "title": "2N Gegensprechanlage - Gerät",
-        "description": "Gerätefunktionen anpassen. Relais werden automatisch vom Gerät erkannt — Namen und Typen lassen sich im nächsten Schritt überschreiben. IP-Adresse, Port und API-Zugangsdaten werden hier nicht geändert — dafür ⋮ > Neu konfigurieren auf der Integrationskarte verwenden.",
+        "description": "Gerätefunktionen anpassen. Wählen Sie, welche erkannten Relais in Home Assistant angezeigt werden, und konfigurieren Sie anschließend die ausgewählten Relais. IP-Adresse, Port und API-Zugangsdaten werden hier nicht geändert — dafür ⋮ > Neu konfigurieren auf der Integrationskarte verwenden.",
         "data": {
           "name": "Name",
           "enable_camera": "Kamera aktivieren",
           "enable_doorbell": "Klingel aktivieren",
           "ring_on_keypress": "Bei Tastendruck klingeln",
+          "relays_in_ha": "Relais in Home Assistant",
           "scan_interval": "Backup-Abfrageintervall (Sekunden)",
           "firmware_channel": "Firmware-Kanal",
           "called_id": "Rufkonto (Peer)",
@@ -113,6 +114,7 @@
           "name": "Anzeigename in Home Assistant",
           "enable_camera": "Kamera-Entität anlegen",
           "enable_doorbell": "Klingel-Entität anlegen",
+          "relays_in_ha": "Wenn Sie ein Relais abwählen, wird seine Entität aus Home Assistant entfernt. Das Relais funktioniert an der Gegensprechanlage weiterhin. Automatisierungen, Dashboards und die Türklingel-Blaupause funktionieren für dieses Relais nicht mehr, wenn sie seine Entität verwenden.",
           "ring_on_keypress": "Auch klingeln, wenn eine Ruftaste gedrückt wird, aber kein Anruf folgt (KeyPressed). Tastaturtasten klingeln nie, und der Rufkonto-Filter gilt nicht für Tastendrücke.",
           "scan_interval": "Backup-Abfrageintervall (2-600 s). Ereignisse liefern Echtzeit-Updates; die Abfrage dient nur als Sicherheitsnetz. Standard 60 s reicht für die meisten Installationen.",
           "firmware_channel": "Alle sechs Stunden den öffentlichen 2N-Update-Server prüfen. Die AutoUpdate-Einstellungen des Geräts bleiben unverändert; Updates werden in der Weboberfläche des Geräts installiert.",
