@@ -2150,6 +2150,12 @@ class LogListenerTests(unittest.IsolatedAsyncioTestCase):
         coordinator.async_request_refresh = AsyncMock()
         return coordinator, api
 
+    def _assert_safe_warnings(self, records, *messages: str) -> None:
+        self.assertEqual(
+            [(r.levelname, r.getMessage(), r.exc_info) for r in records],
+            [("WARNING", message, None) for message in messages],
+        )
+
     async def test_run_log_subscription_processes_events(self) -> None:
         events_pulled = []
 
@@ -2182,6 +2188,161 @@ class LogListenerTests(unittest.IsolatedAsyncioTestCase):
             await c._async_run_log_subscription(42)
 
         self.assertTrue(c._ring_detected)
+
+    async def test_unexpected_event_error_skips_only_the_failing_event(self) -> None:
+        module = self.coordinator_module
+        c, api = self._listener()
+        motion_out = {"event": "MotionDetected", "params": {"state": "out"}}
+        motion_in = {"event": "MotionDetected", "params": {"state": "in"}}
+        broken = {"event": "PrivateEvent", "params": {"name": "private name"}}
+        process = c._process_log_event
+
+        def process_event(event):
+            if event is broken:
+                raise KeyError("private credential")
+            return process(event)
+
+        c._process_log_event = Mock(side_effect=process_event)
+        c._publish_event_state = Mock()
+        api.async_subscribe_log.side_effect = [42]
+        batch = [motion_out, broken, motion_in, broken]
+        api.async_pull_log.side_effect = [batch, asyncio.CancelledError]
+
+        with self.assertLogs(module._LOGGER, "WARNING") as logs:
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(c._async_log_listener_loop(), timeout=1)
+
+        self.assertEqual(c._process_log_event.call_args_list, [call(event) for event in batch])
+        self.assertTrue(c._motion_detected)
+        c._publish_event_state.assert_called_once_with()
+        self.assertEqual(api.async_pull_log.await_args_list, [call(42, timeout=1)] * 2)
+        api.async_subscribe_log.assert_awaited_once()
+        api.async_unsubscribe_log.assert_awaited_once_with(42)
+        self._assert_safe_warnings(
+            logs.records, "Unexpected 2N log event processing error (KeyError)",
+        )
+
+    async def test_unexpected_publish_error_keeps_pulling_on_same_subscription(self) -> None:
+        module = self.coordinator_module
+        c, api = self._listener()
+        api.async_subscribe_log.side_effect = [42]
+        api.async_pull_log.side_effect = [
+            [{"event": "MotionDetected", "params": {"state": state}}]
+            for state in ("in", "out", "in")
+        ] + [asyncio.CancelledError]
+        published = []
+
+        def update_listeners():
+            published.append(c._motion_detected)
+            if len(published) < 3:
+                raise AttributeError("private entity name")
+
+        c.async_update_listeners = update_listeners
+
+        with self.assertLogs(module._LOGGER, "WARNING") as logs:
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(c._async_log_listener_loop(), timeout=1)
+
+        self.assertEqual(published, [True, False, True])
+        self.assertEqual(api.async_pull_log.await_args_list, [call(42, timeout=1)] * 4)
+        api.async_subscribe_log.assert_awaited_once()
+        api.async_unsubscribe_log.assert_awaited_once_with(42)
+        self.assertIsNone(c._log_subscription_id)
+        self._assert_safe_warnings(
+            logs.records, "Unexpected 2N log state publication error (AttributeError)",
+        )
+
+    async def test_unexpected_cycle_errors_retry_with_backoff_and_catch_up(self) -> None:
+        module = self.coordinator_module
+        c, api = self._listener()
+        now = 100
+        api.async_subscribe_log.side_effect = [KeyError("private credentials"), 1, 2, 3]
+        api.async_pull_log.side_effect = [
+            [{"event": "MotionDetected", "params": {"state": "out"}}],
+            AttributeError("private response"),
+            AttributeError("different private response"),
+            [{"event": "MotionDetected", "params": {"state": "in"}}],
+            asyncio.CancelledError,
+        ]
+
+        async def sleep(delay):
+            nonlocal now
+            now += delay
+
+        with (
+            patch.object(module, "time", types.SimpleNamespace(monotonic=lambda: now)),
+            patch.object(asyncio, "sleep", AsyncMock(side_effect=sleep)) as sleep_mock,
+            self.assertLogs(module._LOGGER, "WARNING") as logs,
+        ):
+            with self.assertRaises(asyncio.CancelledError):
+                await c._async_log_listener_loop()
+
+        events = list(c.subscribed_log_events)
+        self.assertEqual(api.async_subscribe_log.await_args_list, [
+            call(events), call(events),
+            call(events, include_seconds=5), call(events, include_seconds=10),
+        ])
+        self.assertEqual(api.async_pull_log.await_args_list, [
+            call(1, timeout=1), call(1, timeout=1), call(2, timeout=1),
+            call(3, timeout=1), call(3, timeout=1),
+        ])
+        self.assertEqual(api.async_unsubscribe_log.await_args_list, [call(1), call(2), call(3)])
+        self.assertEqual(sleep_mock.await_args_list, [call(5), call(0), call(5), call(0)])
+        self.assertTrue(c._motion_detected)
+        self.assertIsNone(c._log_subscription_id)
+        self.assertEqual(c.log_resubscriptions, 2)
+        self._assert_safe_warnings(
+            logs.records,
+            "Unexpected 2N log subscription cycle error (KeyError)",
+            "Unexpected 2N log subscription cycle error (AttributeError)",
+        )
+
+    async def test_unexpected_close_error_retries_but_does_not_mask_cancellation(self) -> None:
+        module = self.coordinator_module
+        c, api = self._listener()
+        api.async_subscribe_log.side_effect = [1, 2]
+        api.async_unsubscribe_log.side_effect = KeyError("private response")
+
+        async def pull(sub_id, timeout):
+            if sub_id == 1:
+                c._log_resubscribe_requested = True
+                return []
+            raise asyncio.CancelledError
+
+        api.async_pull_log.side_effect = pull
+        with (
+            patch.object(module, "time", types.SimpleNamespace(monotonic=lambda: 100)),
+            patch.object(asyncio, "sleep", AsyncMock()),
+            self.assertLogs(module._LOGGER, "WARNING") as logs,
+        ):
+            with self.assertRaises(asyncio.CancelledError):
+                await c._async_log_listener_loop()
+
+        events = list(c.subscribed_log_events)
+        self.assertEqual(api.async_subscribe_log.await_args_list, [
+            call(events), call(events, include_seconds=5),
+        ])
+        self.assertEqual(api.async_unsubscribe_log.await_args_list, [call(1), call(2)])
+        self.assertIsNone(c._log_subscription_id)
+        self._assert_safe_warnings(
+            logs.records, "Unexpected 2N log unsubscribe error (KeyError)",
+        )
+
+    def test_unexpected_error_can_warn_again_after_one_minute(self) -> None:
+        module = self.coordinator_module
+        c, _api = self._listener()
+        clock = Mock(side_effect=[0, 59, 60])
+        with (
+            patch.object(module, "time", types.SimpleNamespace(monotonic=clock)),
+            self.assertLogs(module._LOGGER, "WARNING") as logs,
+        ):
+            c._warn_unexpected_log_error("state publication", AttributeError())
+            c._warn_unexpected_log_error("state publication", AttributeError())
+            self.assertEqual(len(logs.records), 1)
+            c._warn_unexpected_log_error("state publication", AttributeError())
+
+        message = "Unexpected 2N log state publication error (AttributeError)"
+        self._assert_safe_warnings(logs.records, message, message)
 
     async def _sleeps_for_pulls(self, pulls: list[list[dict]]) -> list[float]:
         """Run the pull loop over ``pulls`` and return the sleep delays used."""
